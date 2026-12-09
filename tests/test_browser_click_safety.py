@@ -306,6 +306,32 @@ console.log(JSON.stringify({result: RESULT, clicked}));
         self.assertEqual(click_mock.call_count, 1)
         remove_mock.assert_called_once_with("127.0.0.1", 9333, "tab", "script-9")
 
+    def test_wait_for_cookies_stops_clicking_on_the_qr_page(self):
+        # The QR page's instruction list contains "Zaloguj się do aplikacji
+        # mObywatel.", which matched the "Zaloguj się" target and was
+        # clicked every 0.5s when the tile had been clicked by hand.
+        chrome = Mock()
+        chrome.poll.side_effect = [None, None, None, 1]
+        with patch.object(
+            auto_refresh_session.cdp_client, "fetch_cookies", side_effect=RuntimeError("waiting"),
+        ), patch.object(
+            auto_refresh_session, "try_auto_click",
+            side_effect=[{
+                "clicked": True, "requested_label": "Zaloguj się",
+                "matched_text": "Zaloguj się do aplikacji mObywatel.",
+                "page_host": "login.mobywatel.gov.pl",
+            }],
+        ) as click_mock, patch.object(
+            auto_refresh_session, "remove_observer_script",
+        ) as remove_mock, patch.object(
+            auto_refresh_session.time, "sleep", return_value=None,
+        ):
+            auto_refresh_session.wait_for_cookies(
+                "127.0.0.1", 9333, None, chrome, target="tab", observer_identifier="script-2",
+            )
+        self.assertEqual(click_mock.call_count, 1)
+        remove_mock.assert_called_once_with("127.0.0.1", 9333, "tab", "script-2")
+
     def test_register_and_navigate_returns_registration_identifier(self):
         target = SimpleNamespace(id="target-1", websocket_url="ws://127.0.0.1:9333/devtools/x")
 

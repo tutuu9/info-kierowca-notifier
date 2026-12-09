@@ -667,9 +667,14 @@ def wait_for_cookies(
             # targets[0] before we got here. Treat that the same as clicking
             # it ourselves: either way the final target has been reached and
             # nothing should keep trying to click anything, on this document
-            # or the next one.
+            # or the next one. Landing on the QR page itself counts too: its
+            # host is a new origin without that flag, and its instruction
+            # list ("Zaloguj się do aplikacji mObywatel.") otherwise matched
+            # "Zaloguj się" and was clicked and logged every 0.5s for the
+            # whole wait (seen live 2026-12-09, after a hand-clicked tile).
             if diagnostics and (
                 diagnostics.get("reason") == "stopped"
+                or diagnostics.get("page_host") == qr_push.QR_HOST
                 or (diagnostics.get("clicked") and diagnostics.get("requested_label") == AUTO_CLICK_TARGETS[0])
             ):
                 reached_target = True
