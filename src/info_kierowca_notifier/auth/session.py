@@ -183,6 +183,16 @@ function __ikw_findAndClick(targets) {
         if (!duplicate) candidates.push([clickable, t, t.toLowerCase() === text.toLowerCase()]);
       }
     }
+    // Matches nested inside one another belong to one control: CSS
+    // `cursor: pointer` is inherited, so every label <span> inside
+    // login.gov.pl's "Aplikacja mObywatel" tile button looked like its own
+    // clickable control, and the tile was skipped as ambiguous (live
+    // 2026-12-09). Keep the innermost; its click bubbles to the tile.
+    candidates = candidates.filter(function(candidate) {
+      return !candidates.some(function(other) {
+        return other[0] !== candidate[0] && candidate[0].contains(other[0]);
+      });
+    });
     if (candidates.length) {
       var exactCandidates = candidates.filter(function(candidate) { return candidate[2]; });
       if (exactCandidates.length === 1) {
