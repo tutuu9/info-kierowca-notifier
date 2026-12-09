@@ -107,6 +107,24 @@ console.log(JSON.stringify({result: RESULT, clicked}));
                 }, "Zaloguj się")
                 self.assertEqual(result["result"]["reason"], "not_found")
 
+    def test_login_chooser_inside_auth_page_nav_is_eligible(self):
+        # info-kierowca.pl wraps its chooser tiles in
+        # <nav class="auth-page__left"> (live 2026-12-09); a plain <nav>
+        # (site menu) must still be rejected.
+        chooser = {
+            "nav": {"tag": "nav", "className": "auth-page__left", "text": "eDO App gov.pl"},
+            "card": {"tag": "mat-card", "className": "mat-mdc-card auth-card", "role": "button",
+                     "text": "gov.pl", "parent": "nav", "name": "gov-tile"},
+        }
+        result = self._run_click_scenario(chooser, "gov.pl")
+        self.assertEqual(result["clicked"], ["gov-tile"])
+
+        menu = {
+            "nav": {"tag": "nav", "className": "main-menu", "text": "gov.pl"},
+            "link": {"tag": "a", "text": "gov.pl", "parent": "nav"},
+        }
+        self.assertEqual(self._run_click_scenario(menu, "gov.pl")["result"]["reason"], "not_found")
+
     def test_unrelated_gov_link_is_rejected_but_login_gov_is_eligible(self):
         unrelated = self._run_click_scenario({
             "link": {"tag": "a", "text": "Zaloguj się", "href": "https://www.gov.pl/help"},
