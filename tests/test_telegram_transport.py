@@ -42,10 +42,19 @@ class TelegramSendTests(unittest.TestCase):
         self.assertTrue(request.full_url.endswith("/sendMessage"))
         payload = json.loads(request.data)
         self.assertEqual(payload["chat_id"], "42")
-        self.assertEqual(payload["text"], "<b>Slot &lt;found&gt;</b>\n\nA &amp; B\n\n<code>tok_1</code>")
+        self.assertEqual(payload["text"], "<b>Slot &lt;found&gt;</b>\n\nA &amp; B\n\n<tg-spoiler><code>tok_1</code></tg-spoiler>")
         self.assertTrue(payload["disable_notification"])
         self.assertEqual(payload["reply_markup"]["inline_keyboard"][0][0]["url"],
                          "https://info-kierowca.pl/cases")
+
+    def test_explicit_https_button_wins_over_an_app_link(self):
+        sent = []
+        with mock.patch.object(telegram_transport.tls_transport, "urlopen",
+                               side_effect=lambda r, timeout: sent.append(r) or _Response()):
+            telegram_transport.send("T", "M", click="mobywatel://app/x", environ=ENV,
+                                    button=("Open mObywatel", "https://vpn.example/mobywatel"))
+        button = json.loads(sent[0].data)["reply_markup"]["inline_keyboard"][0][0]
+        self.assertEqual(button, {"text": "Open mObywatel", "url": "https://vpn.example/mobywatel"})
 
     def test_app_links_get_no_button(self):
         sent = []
@@ -63,7 +72,7 @@ class TelegramSendTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertTrue(sent[0].full_url.endswith("/sendPhoto"))
         self.assertIn(b"\x89PNGdata", sent[0].data)
-        self.assertIn(b"<code>tok</code>", sent[0].data)
+        self.assertIn(b"<tg-spoiler><code>tok</code></tg-spoiler>", sent[0].data)
 
     def test_failures_never_reveal_the_token(self):
         errors = [
@@ -78,7 +87,7 @@ class TelegramSendTests(unittest.TestCase):
 
     def test_long_body_is_dropped_before_the_code(self):
         text = telegram_transport.format_text("Title", "x" * 5000, "tok", limit=100)
-        self.assertEqual(text, "<b>Title</b>\n\n<code>tok</code>")
+        self.assertEqual(text, "<b>Title</b>\n\n<tg-spoiler><code>tok</code></tg-spoiler>")
 
 
 class FanOutTests(unittest.TestCase):

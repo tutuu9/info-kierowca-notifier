@@ -51,12 +51,16 @@ def configured(environ=None):
 
 
 def format_text(title, message, copy_text=None, limit=MAX_TEXT):
-    """HTML message: bold title, body, and optional tap-to-copy text."""
+    """HTML message: bold title, body, and optional hidden copyable text.
+
+    ``copy_text`` (the login code) sits under a spoiler: tapping reveals it,
+    tapping the revealed code copies it.
+    """
     parts = [f"<b>{html.escape(title)}</b>"]
     if message:
         parts.append(html.escape(message))
     if copy_text:
-        parts.append(f"<code>{html.escape(copy_text)}</code>")
+        parts.append(f"<tg-spoiler><code>{html.escape(copy_text)}</code></tg-spoiler>")
     text = "\n\n".join(parts)
     if len(text) <= limit:
         return text
@@ -65,8 +69,10 @@ def format_text(title, message, copy_text=None, limit=MAX_TEXT):
     return short if len(short) <= limit else html.escape(title)[:limit]
 
 
-def _button(click):
+def _button(click, button=None):
     """Telegram buttons take only http(s) and tg:// links."""
+    if button and isinstance(button[1], str) and button[1].startswith("https://"):
+        return {"inline_keyboard": [[{"text": button[0], "url": button[1]}]]}
     if isinstance(click, str) and click.startswith(("https://", "http://")):
         return {"inline_keyboard": [[{"text": "Open", "url": click}]]}
     return None
@@ -95,7 +101,7 @@ def _multipart(fields, file_field, filename, content, content_type):
 
 
 def send(title, message, *, priority="default", click=None, attachment=None,
-         copy_text=None, timeout=DEFAULT_TIMEOUT, environ=None):
+         copy_text=None, button=None, timeout=DEFAULT_TIMEOUT, environ=None):
     """Send one Telegram message. Returns (ok, detail); detail is log-safe."""
     creds = credentials(environ)
     if creds is None:
@@ -104,9 +110,9 @@ def send(title, message, *, priority="default", click=None, attachment=None,
     fields = {"chat_id": chat_id, "parse_mode": "HTML"}
     if priority in ("min", "low"):
         fields["disable_notification"] = True
-    button = _button(click)
-    if button:
-        fields["reply_markup"] = button
+    markup = _button(click, button)
+    if markup:
+        fields["reply_markup"] = markup
     if attachment is not None:
         fields["caption"] = format_text(title, message, copy_text, MAX_CAPTION)
         form = {k: (json.dumps(v) if isinstance(v, (dict, bool)) else v) for k, v in fields.items()}

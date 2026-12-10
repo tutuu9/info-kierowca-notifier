@@ -19,10 +19,15 @@ whoever answers it logs *this browser* in with *their own* identity. It goes
 only to the user's own ntfy topic, like every other push.
 """
 import base64
+import html
+import json
+import os
 import time
 from contextlib import contextmanager
 
+from info_kierowca_notifier import fileio
 from info_kierowca_notifier.browser import cdp as cdp_client
+from info_kierowca_notifier.web import guard
 
 
 QR_HOST = "login.mobywatel.gov.pl"
@@ -131,6 +136,87 @@ def deep_link(token):
     if not all(33 <= ord(ch) < 127 for ch in token):
         return None
     return DEEP_LINK_PREFIX + token
+
+
+MOBYWATEL_PAGE_PATH = "/mobywatel"
+DASHBOARD_URL_ENV = "INFO_KIEROWCA_DASHBOARD_URL"
+
+
+def save_current_code(path, token, now=time.time):
+    """Publish the code on screen for the dashboard's /mobywatel page."""
+    if deep_link(token) is None:
+        return False
+    try:
+        fileio.write_private_text(path, json.dumps({"token": token, "captured_at": now()}))
+        return True
+    except OSError:
+        return False
+
+
+def forget_current_code(path):
+    try:
+        fileio.unlink(path)
+    except OSError:
+        pass
+
+
+def current_link(path, now=time.time):
+    """The deep link for a code still within its lifetime, else None."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        age = now() - float(data["captured_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not 0 <= age < QR_LIFETIME_SECONDS:
+        return None
+    return deep_link(data.get("token"))
+
+
+def mobywatel_page_url(environ=None):
+    """https URL of the dashboard's /mobywatel page as the phone reaches it.
+
+    INFO_KIEROWCA_DASHBOARD_URL wins; otherwise the first extra dashboard host
+    (INFO_KIEROWCA_ALLOWED_HOSTS, the VPN name the phone already uses). None
+    when neither is set: a loopback address means nothing on a phone.
+    """
+    environ = os.environ if environ is None else environ
+    base = (environ.get(DASHBOARD_URL_ENV) or "").strip().rstrip("/")
+    if not base:
+        try:
+            hosts = sorted(guard.parse_extra_hosts(environ.get(guard.ALLOWED_HOSTS_ENV)))
+        except ValueError:
+            hosts = []
+        if not hosts:
+            return None
+        base = f"https://{hosts[0]}"
+    if not base.startswith("https://"):
+        return None
+    return base + MOBYWATEL_PAGE_PATH
+
+
+def open_app_page(link):
+    """HTML for /mobywatel: jump straight into the app, with a button fallback."""
+    if link is None:
+        return (
+            "<!doctype html><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<title>mObywatel</title>"
+            "<body style='font-family:system-ui;text-align:center;padding:3rem 1rem'>"
+            "<p>No current login code. A fresh one arrives in Telegram when the "
+            "bot needs you to log in.</p></body>"
+        )
+    href = html.escape(link, quote=True)
+    return (
+        "<!doctype html><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>mObywatel</title>"
+        "<body style='font-family:system-ui;text-align:center;padding:3rem 1rem'>"
+        "<p>Opening mObywatel...</p>"
+        f"<p><a id='go' href='{href}' style='display:inline-block;padding:1rem 2rem;"
+        "background:#2f6fde;color:#fff;border-radius:.6rem;text-decoration:none;"
+        "font-size:1.2rem'>Open mObywatel</a></p>"
+        "<script>location.replace(document.getElementById('go').href)</script></body>"
+    )
 
 
 def decode_image(data_url):
