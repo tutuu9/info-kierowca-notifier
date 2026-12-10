@@ -412,6 +412,15 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   from `wait_for_cookies()`'s `on_tick`, clicks "Odśwież kod QR" after the 5-minute expiry, and
   stops after `MAX_PUSHED_CODES`. Gated by `phone_alerts_relogin`, not by `--no-phone-push`
   (it is the login itself, not an alert).
+- `src/info_kierowca_notifier/telegram_transport.py` — optional Telegram copy of every push
+  (2026-12-10, by user request: the user's VPS stalls the TLS handshake to ntfy.sh while
+  HTTPS to api.telegram.org works). `ntfy_transport.push_ntfy()` sends Telegram first when
+  `INFO_KIEROWCA_TELEGRAM_BOT_TOKEN`/`_CHAT_ID` are set (environment only, so the token is never
+  in `config.json` or Settings) and counts the push delivered if either channel took it, so
+  callers that retry failed pushes don't repeat one that arrived. Telegram buttons reject
+  `mobywatel://`, so the login code travels as `copy_text` (tap-to-copy `<code>`), which
+  mObywatel → Kod QR accepts pasted. The token is in every request URL: outcomes and logs never
+  carry exception text from this module.
 - `src/info_kierowca_notifier/browser/cdp.py` — shared Chrome DevTools Protocol helpers used by `tools/pull_session_cookies.py`,
   `src/info_kierowca_notifier/auth/session.py`, and `src/info_kierowca_notifier/booking/reschedule.py` (cookie reads *and* writes via
   `Storage.getCookies`/`setCookies`, JS eval in the page, navigation, and registering a script to

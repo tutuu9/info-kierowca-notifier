@@ -26,6 +26,26 @@ on `127.0.0.1`, and the dashboard has no login of its own. The host needs a
 security policy that lets Chromium create its sandbox namespaces (see
 [Troubleshooting](#troubleshooting)). Run one container per Info-Kierowca account.
 
+## Telegram notifications (optional)
+
+Some hosts cannot open HTTPS to ntfy.sh. Every push (slot alerts, the
+mObywatel login code, the reservation result) can also go to Telegram:
+
+1. Create a bot with @BotFather and copy its token.
+2. Send your bot `/start`, then get your numeric user id (for example from
+   @userinfobot).
+3. Put both in `.env` next to `compose.yaml`, then `docker compose up -d`:
+
+   ```sh
+   INFO_KIEROWCA_TELEGRAM_BOT_TOKEN=123456:ABC...
+   INFO_KIEROWCA_TELEGRAM_CHAT_ID=123456789
+   ```
+
+The login code arrives as the QR image with the code under it: tap the code
+to copy it, then paste it in mObywatel under Kod QR. ntfy keeps working
+alongside when its topic is set. The token stays out of `config.json` and the
+Settings page; keep `.env` private (`chmod 600 .env`).
+
 ## Start
 
 ```sh
