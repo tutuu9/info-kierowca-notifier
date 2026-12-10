@@ -61,6 +61,10 @@ RESCHEDULE_DIAGNOSTICS_DIR = STATE_DIR / "reschedule-diagnostics"
 # DEVNULL, leaving no record of what an auto-triggered relogin actually did.
 AUTO_REFRESH_LOG_FILE = STATE_DIR / "auto-refresh.log"
 
+# The mObywatel login code currently on screen in the relogin browser, so the
+# dashboard's /mobywatel page can hand it to the phone's mObywatel app (auth.qr_push).
+MOBYWATEL_CODE_FILE = STATE_DIR / "mobywatel-code.json"
+
 # Static data shipped alongside the code (and bundled into the frozen build).
 DATA_DIR = Path(__file__).parent / "data"
 WORD_CENTERS_FILE = DATA_DIR / "word_centers.json"

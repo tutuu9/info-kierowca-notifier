@@ -41,8 +41,12 @@ mObywatel login code, the reservation result) can also go to Telegram:
    INFO_KIEROWCA_TELEGRAM_CHAT_ID=123456789
    ```
 
-The login code arrives as the QR image with the code under it: tap the code
-to copy it, then paste it in mObywatel under Kod QR. ntfy keeps working
+The login code arrives as the QR image with an **Open mObywatel** button and
+the code hidden under it. The button opens the dashboard's `/mobywatel` page,
+which hands the current code to the app, so it needs the phone on the VPN the
+dashboard uses (the first `INFO_KIEROWCA_ALLOWED_HOSTS` name, over https; set
+`INFO_KIEROWCA_DASHBOARD_URL` if yours differs). As a backup, tap the hidden
+code to reveal it, tap again to copy, and paste it in mObywatel under Kod QR. ntfy keeps working
 alongside when its topic is set. The token stays out of `config.json` and the
 Settings page; keep `.env` private (`chmod 600 .env`).
 

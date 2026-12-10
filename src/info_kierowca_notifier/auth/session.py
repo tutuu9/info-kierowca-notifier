@@ -52,6 +52,7 @@ from info_kierowca_notifier.auth import qr_push
 
 from info_kierowca_notifier.paths import AUTO_REFRESH_LOCK as LOCK_FILE  # noqa: E402
 from info_kierowca_notifier.paths import AUTO_REFRESH_RESTART_REQUEST as RESTART_REQUEST_FILE  # noqa: E402
+from info_kierowca_notifier.paths import MOBYWATEL_CODE_FILE  # noqa: E402
 from info_kierowca_notifier.paths import (  # noqa: E402,F401
     CONFIG_FILE, RELOGIN_BACKOFF_FILE, STATE_DIR, ensure_state_dir,
 )
@@ -514,13 +515,19 @@ def push_qr_code(link, image, number):
         f"Tap to open mObywatel and confirm the login (code valid for {minutes} minutes)."
         + (" The attached QR works from another screen." if image else "")
     )
-    # Telegram cannot open a mobywatel:// link, so there the code itself is
-    # shown as tap-to-copy text: mObywatel → Kod QR accepts it pasted.
+    # Telegram cannot open a mobywatel:// link, so there the button goes to
+    # the dashboard's /mobywatel page (over the VPN), which hands the current
+    # code to the app; the code itself follows as a hidden backup that
+    # mObywatel → Kod QR accepts pasted.
     code = link[len(qr_push.DEEP_LINK_PREFIX):] if link.startswith(qr_push.DEEP_LINK_PREFIX) else None
+    if code:
+        qr_push.save_current_code(MOBYWATEL_CODE_FILE, code)
+    page_url = qr_push.mobywatel_page_url()
     if code and telegram_transport.configured():
         message += (
-            " In Telegram: tap the code below to copy it, then in mObywatel open "
-            "Kod QR and paste it."
+            (" Tap Open mObywatel (VPN on)." if page_url else "")
+            + " Backup: tap the hidden code to reveal it, tap again to copy, then paste it "
+            "in mObywatel → Kod QR."
         )
     return ntfy_transport.push_ntfy(
         topic,
@@ -533,6 +540,7 @@ def push_qr_code(link, image, number):
         attachment=image,
         filename="mobywatel-qr.png" if image else None,
         copy_text=code,
+        telegram_button=("Open mObywatel", page_url) if page_url else None,
     )
 
 
@@ -852,6 +860,8 @@ def main():
                 logger=log_diagnostic,
             )
             with ExitStack() as capture:
+                # Whatever ends this login, its code must stop opening the app.
+                capture.callback(qr_push.forget_current_code, MOBYWATEL_CODE_FILE)
                 # Best effort: without it the login still works by scanning.
                 try:
                     capture.enter_context(

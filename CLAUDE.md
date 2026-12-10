@@ -420,7 +420,12 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   callers that retry failed pushes don't repeat one that arrived. Telegram buttons reject
   `mobywatel://`, so the login code travels as `copy_text` (tap-to-copy `<code>`), which
   mObywatel → Kod QR accepts pasted. The token is in every request URL: outcomes and logs never
-  carry exception text from this module.
+  carry exception text from this module. The code is under a `<tg-spoiler>` as a backup; the
+  primary path is an "Open mObywatel" button to the dashboard's `GET /mobywatel`
+  (`qr_push.mobywatel_page_url()`: `INFO_KIEROWCA_DASHBOARD_URL`, else https on the first
+  `INFO_KIEROWCA_ALLOWED_HOSTS` name). The relogin helper writes the code on screen to
+  `paths.MOBYWATEL_CODE_FILE` (0600) and deletes it when the login ends; the page redirects to
+  the deep link while the code is younger than `QR_LIFETIME_SECONDS`, `Cache-Control: no-store`.
 - `src/info_kierowca_notifier/browser/cdp.py` — shared Chrome DevTools Protocol helpers used by `tools/pull_session_cookies.py`,
   `src/info_kierowca_notifier/auth/session.py`, and `src/info_kierowca_notifier/booking/reschedule.py` (cookie reads *and* writes via
   `Storage.getCookies`/`setCookies`, JS eval in the page, navigation, and registering a script to

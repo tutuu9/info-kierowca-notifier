@@ -71,7 +71,7 @@ def header_value(text):
 def push_ntfy(
     topic, title, message, priority="default", tags=None, *,
     click=None, actions=None, attachment=None, filename=None, timeout=DEFAULT_TIMEOUT,
-    copy_text=None,
+    copy_text=None, telegram_button=None,
 ):
     """Send one notification to Telegram (when configured) and to ntfy.
 
@@ -79,14 +79,15 @@ def push_ntfy(
     for why it exists. The result counts as delivered when either channel
     accepted it, so a caller that retries failed pushes does not repeat one
     that already reached the phone. ``copy_text`` is shown in Telegram as
-    tap-to-copy text (the mObywatel login code); ntfy ignores it.
+    hidden tap-to-reveal text (the mObywatel login code) and
+    ``telegram_button`` is a ``(label, https_url)`` button; ntfy ignores both.
     """
     telegram_detail = None
     telegram_ok = False
     if telegram_transport.configured():
         telegram_ok, telegram_detail = telegram_transport.send(
             title, message, priority=priority, click=click, attachment=attachment,
-            copy_text=copy_text, timeout=timeout,
+            copy_text=copy_text, button=telegram_button, timeout=timeout,
         )
     if not topic and telegram_detail is not None:
         return NotificationOutcome(SUCCESS if telegram_ok else NETWORK_ERROR, telegram_detail)
