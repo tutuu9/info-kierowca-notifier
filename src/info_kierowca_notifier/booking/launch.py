@@ -12,6 +12,7 @@ from info_kierowca_notifier.browser import chrome
 from info_kierowca_notifier.paths import (
     RESCHEDULE_CONFIRM_COOLDOWN_FILE,
     RESCHEDULE_LOG_FILE,
+    SERVICE_MODE,
 )
 
 TRIGGER_DISABLED = "disabled"
@@ -43,7 +44,7 @@ def confirm_reschedule_cooldown_active():
     cooldown already elapsed.
     """
     try:
-        raw = RESCHEDULE_CONFIRM_COOLDOWN_FILE.read_text().strip()
+        raw = RESCHEDULE_CONFIRM_COOLDOWN_FILE.read_text(encoding="utf-8").strip()
         if raw.startswith("{"):
             raw = json.loads(raw)["attempted_at"]
         last = datetime.fromisoformat(raw)
@@ -136,7 +137,12 @@ def trigger_open_browser(logger, config, auto_click=True, target_hit=None):
     is fragile rather than useful; if one's already open that's already the
     outcome a caller wants.
     """
-    if not config.get("auto_open_browser", True):
+    # The automatic flow follows auto_open_browser everywhere, the container
+    # included: its Chromium runs headed on the Xvfb screen and the user can
+    # watch it through the login viewer. The container's manual Open browser
+    # button is the one exception: it never depended on that toggle there.
+    disabled = not config.get("auto_open_browser", True) and (auto_click or not SERVICE_MODE)
+    if disabled:
         return TRIGGER_DISABLED
     if not chrome.chrome_available():
         logger.info("outcome=open_browser_no_browser detail=no_chromium_found")
@@ -184,17 +190,59 @@ def trigger_open_browser(logger, config, auto_click=True, target_hit=None):
                 logger.info("outcome=confirm_reschedule_skipped detail=cooldown_unwritable")
             else:
                 cmd.append("--confirm-reschedule")
+    # The child picks its own stream encoding (see reservation.main()); a
+    # redirected file handle carries none, so it would otherwise inherit the
+    # locale code page and crash on Polish text under e.g. CP1251 (#111).
+    cmd.append("--utf8-output")
+    logf = _open_reschedule_log(logger, cmd)
     try:
-        RESCHEDULE_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(RESCHEDULE_LOG_FILE, "a") as logf:
-            _restrict_log_permissions(RESCHEDULE_LOG_FILE)
-            logf.write(f"\n--- {datetime.now().isoformat()} launching: {cmd!r} ---\n")
-            logf.flush()
-            subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
-        logger.info("outcome=open_browser_launched")
-        return TRIGGER_LAUNCHED
+        subprocess.Popen(
+            cmd,
+            stdout=logf if logf is not None else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT if logf is not None else subprocess.DEVNULL,
+            start_new_session=True,
+        )
     except Exception as e:
         logger.info("outcome=open_browser_launch_failed detail=%r", str(e))
+        if "--confirm-reschedule" in cmd:
+            # No child exists, so nothing can have been submitted: drop the
+            # gate armed above, or the retry would lose auto-confirm for
+            # 15 minutes for no reason.
+            open_logged_in_browser.release_confirm_cooldown()
         return TRIGGER_LAUNCH_FAILED
+    finally:
+        if logf is not None:
+            try:
+                logf.close()
+            except OSError:
+                pass  # The child has its own handle; this is only ours.
+    logger.info("outcome=open_browser_launched")
+    return TRIGGER_LAUNCHED
+
+
+def _open_reschedule_log(logger, cmd):
+    """Open RESCHEDULE_LOG_FILE for the child and write the launch header, or
+    return None. Same as auth.launch: a missing or full log must not cost the
+    user the browser for a slot they were just alerted about. Unbuffered, so
+    nothing is left to flush (and fail) when it is closed after the launch.
+    """
+    try:
+        RESCHEDULE_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        logf = open(RESCHEDULE_LOG_FILE, "ab", buffering=0)
+    except OSError as e:
+        logger.warning("outcome=reschedule_log_unavailable detail=%a", str(e))
+        return None
+    try:
+        _restrict_log_permissions(RESCHEDULE_LOG_FILE)
+        header = f"\n--- {datetime.now().isoformat()} launching: {cmd!r} ---\n"
+        logf.write(header.encode("utf-8", "backslashreplace"))
+    except OSError as e:
+        logger.warning("outcome=reschedule_log_unavailable detail=%a", str(e))
+        try:
+            logf.close()
+        except OSError:
+            pass
+        return None
+    return logf
 
 

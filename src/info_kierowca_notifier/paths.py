@@ -12,9 +12,14 @@ them would silently split state in two rather than fail loudly.
 This module deliberately imports nothing from the rest of the project, so it
 can sit at the bottom of the import graph and be safely imported everywhere.
 """
+import os
 from pathlib import Path
 
-__version__ = "2.5.0"
+__version__ = "2.6.1"
+
+# Set by the Docker image (see docs/DOCKER.md): no desktop browser to open, and
+# no automatic reservation browser launches.
+SERVICE_MODE = os.environ.get("INFO_KIEROWCA_SERVICE") == "1"
 
 CONFIG_DIR = Path.home() / ".config" / "info-kierowca-notifier"
 CONFIG_FILE = CONFIG_DIR / "config.json"
@@ -70,17 +75,26 @@ def ensure_config_dir():
     explicit chmod also backfills a directory created before this existed,
     when every caller's plain ``mkdir(parents=True, exist_ok=True)`` left it
     at the umask default (typically 0755).
+
+    Windows gets neither the mode nor the chmod: see
+    fileio.make_private_dir(), which _make_private_dir() below repeats because
+    this module imports nothing from the project.
     """
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    CONFIG_DIR.chmod(0o700)
-    return CONFIG_DIR
+    return _make_private_dir(CONFIG_DIR)
 
 
 def ensure_state_dir():
     """Same as ensure_config_dir(), for STATE_DIR (status.json, logs, locks)."""
-    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    STATE_DIR.chmod(0o700)
-    return STATE_DIR
+    return _make_private_dir(STATE_DIR)
+
+
+def _make_private_dir(path):
+    if os.name == "posix":
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.chmod(0o700)
+    else:
+        path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def empty_status():

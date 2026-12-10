@@ -4,11 +4,14 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 
+from info_kierowca_notifier import fileio
 from info_kierowca_notifier.auth import relogin_control
 from info_kierowca_notifier.auth import session as auto_refresh_session
+from info_kierowca_notifier.auth.diagnostics import open_log
 from info_kierowca_notifier.auth.relogin_backoff import (
     MAX_CONSECUTIVE_AUTOMATIC_FAILURES,
     RetryBackoff,
@@ -18,6 +21,7 @@ from info_kierowca_notifier.paths import (
     AUTO_REFRESH_LOG_FILE,
     AUTO_REFRESH_RESTART_REQUEST,
     RELOGIN_BACKOFF_FILE,
+    SERVICE_MODE,
     ensure_state_dir,
 )
 
@@ -149,20 +153,20 @@ def trigger_auto_refresh(logger, config, force=False, notify_phone=True):
         if automatic:
             backoff.record_failure("browser_unavailable")
         return TRIGGER_NO_BROWSER
-    if AUTO_REFRESH_LOCK.exists():
-        pid = relogin_control.lock_pid(AUTO_REFRESH_LOCK)
-        if pid is not None and relogin_control.process_alive(pid):
-            logger.info("outcome=auto_refresh_skipped detail=already_running pid=%s", pid)
-            return TRIGGER_ALREADY_RUNNING
-        # Malformed or stale lock — safe to remove before launching.
-        AUTO_REFRESH_LOCK.unlink(missing_ok=True)
+    pid = _clear_stale_lock()
+    if pid is not None:
+        logger.info("outcome=auto_refresh_skipped detail=already_running pid=%s", pid)
+        return TRIGGER_ALREADY_RUNNING
     if getattr(sys, "frozen", False):
         cmd = [sys.executable, "--internal-auto-refresh"]
     else:
         if not AUTO_REFRESH_SCRIPT.exists():
             return TRIGGER_LAUNCH_FAILED
         python = sys.executable
-        if shutil.which("systemd-run"):
+        # The Docker image contains systemd-run but no user service manager,
+        # so `systemd-run --user` would fail there. The container's init and
+        # entrypoint already keep a detached helper alive and clean it up.
+        if shutil.which("systemd-run") and not SERVICE_MODE:
             cmd = [
                 "systemd-run", "--user", "--collect",
                 "--unit=info-kierowca-auto-refresh",
@@ -184,19 +188,28 @@ def trigger_auto_refresh(logger, config, force=False, notify_phone=True):
         cmd.append("--no-phone-push")
     if automatic:
         cmd.append("--automatic")
+    # The child chooses the encoding of its own standard streams, including
+    # in frozen builds. The redirected file handle carries no encoding.
+    cmd.append("--utf8-output")
     try:
+        # The helper needs the state directory for its lock, so a failure
+        # here is a launch failure, not just a missing log.
         ensure_state_dir()
-        # os.open()'s own mode applies before any data is written, matching
-        # notifier.save_json()'s pattern; the explicit chmod after also
-        # backfills a log file created before this fix existed (mode is only
-        # honored by O_CREAT when the file doesn't already exist).
-        fd = os.open(AUTO_REFRESH_LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        os.chmod(AUTO_REFRESH_LOG_FILE, 0o600)
-        with os.fdopen(fd, "a") as logf:
-            logf.write(f"\n--- {datetime.now().isoformat()} launching: {cmd!r} ---\n")
-            logf.flush()
+        with ExitStack() as stack:
+            try:
+                logf = stack.enter_context(open_log(AUTO_REFRESH_LOG_FILE))
+                header = f"\n--- {datetime.now().isoformat()} launching: {cmd!r} ---\n"
+                logf.write(header.encode("utf-8", "backslashreplace"))
+            except OSError as e:
+                logger.warning("outcome=auto_refresh_log_unavailable detail=%a", str(e))
+                logf = None
+            # Without a log, discard output rather than inherit this process's
+            # handles: a caller capturing them would wait on the whole QR login.
             subprocess.Popen(
-                cmd, stdout=logf, stderr=subprocess.STDOUT, start_new_session=True
+                cmd,
+                stdout=logf if logf is not None else subprocess.DEVNULL,
+                stderr=subprocess.STDOUT if logf is not None else subprocess.DEVNULL,
+                start_new_session=True,
             )
         logger.info("outcome=auto_refresh_launched")
         return TRIGGER_MANUAL_RETRY_LAUNCHED if force else TRIGGER_LAUNCHED
@@ -230,9 +243,7 @@ def restart_auto_refresh(
         return TRIGGER_RESTART_LAUNCHED if outcome == TRIGGER_MANUAL_RETRY_LAUNCHED else outcome
 
     owner = relogin_control.read_lock(AUTO_REFRESH_LOCK)
-    pid = relogin_control.lock_pid(AUTO_REFRESH_LOCK)
-    if pid is None or not relogin_control.process_alive(pid):
-        AUTO_REFRESH_LOCK.unlink(missing_ok=True)
+    if _clear_stale_lock() is None:
         outcome = trigger_auto_refresh(logger, config, force=True, notify_phone=False)
         return TRIGGER_RESTART_LAUNCHED if outcome == TRIGGER_MANUAL_RETRY_LAUNCHED else outcome
     if owner is None:
@@ -271,6 +282,26 @@ def restart_auto_refresh(
         logger.info("outcome=auto_refresh_restart_launched")
         return TRIGGER_RESTART_LAUNCHED
     return outcome
+
+
+def _clear_stale_lock():
+    """Remove AUTO_REFRESH_LOCK unless a live helper holds it, and return
+    that helper's pid (None when there is none now).
+
+    Runs under the guard auth.session.acquire_lock() takes, so it never
+    reads a lock that is still being written, and never deletes one a new
+    helper published after this judged the old one dead.
+    """
+    if not AUTO_REFRESH_LOCK.exists():
+        return None
+    with fileio.exclusive(AUTO_REFRESH_LOCK):
+        if not AUTO_REFRESH_LOCK.exists():
+            return None
+        pid = relogin_control.lock_pid(AUTO_REFRESH_LOCK)
+        if pid is not None and relogin_control.process_alive(pid):
+            return pid
+        AUTO_REFRESH_LOCK.unlink(missing_ok=True)  # malformed or stale
+        return None
 
 
 def auto_refresh_in_progress():

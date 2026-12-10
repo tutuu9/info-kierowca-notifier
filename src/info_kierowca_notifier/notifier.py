@@ -20,6 +20,7 @@ import time
 from datetime import date, datetime, timedelta
 
 from info_kierowca_notifier import client
+from info_kierowca_notifier import fileio
 from info_kierowca_notifier.auth import launch as auth_launch
 from info_kierowca_notifier import ntfy_transport
 from info_kierowca_notifier.booking import launch as booking_launch
@@ -167,7 +168,10 @@ def setup_logger():
     logger = logging.getLogger("info-kierowca-notifier")
     logger.setLevel(logging.INFO)
     handler = _PrivateRotatingFileHandler(
-        LOG_FILE, maxBytes=2_000_000, backupCount=3
+        LOG_FILE, maxBytes=2_000_000, backupCount=3,
+        # Not the locale code page: a CP1251 Windows machine would otherwise
+        # drop any record containing a Polish WORD name or page label.
+        encoding="utf-8", errors="backslashreplace",
     )
     handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
     logger.addHandler(handler)
@@ -189,8 +193,19 @@ def setup_logger():
 
 
 def load_json(path):
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def load_object(path):
+    """The JSON object in `path`, or None if it is missing or damaged (cut
+    short by a power loss, mistyped by hand). Any other OSError is raised: a
+    file that is only briefly locked must not be taken for a lost one."""
+    try:
+        data = load_json(path)
+    except (FileNotFoundError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def save_json(path, data):
@@ -214,30 +229,70 @@ def save_json(path, data):
     when it lands — so `path` is 0600 the instant it appears, with no
     separate chmod needed afterward.
     """
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.parent.chmod(0o700)
+    fileio.make_private_dir(path.parent)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
-        tmp.replace(path)
+            # Without this a power loss can leave the renamed file empty.
+            f.flush()
+            os.fsync(f.fileno())
+        fileio.replace(tmp, path)
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
 
 
 def load_status():
-    if STATUS_FILE.exists():
-        try:
-            return load_json(STATUS_FILE)
-        except Exception:
-            pass
-    return empty_status()
+    try:
+        return load_object(STATUS_FILE) or empty_status()
+    except OSError:
+        return empty_status()
 
 
 def save_status(status):
     save_json(STATUS_FILE, status)
+
+
+def save_refreshed_session(session):
+    """Write back cookies the portal just refreshed, unless session.json has
+    changed since `session` was read from it. Returns whether it wrote.
+
+    A poll holds its session for the length of its requests. A relogin that
+    finishes meanwhile (Profil Zaufany's proactive relogin is designed to run
+    alongside polling), or Reset account deleting the file, used to be undone
+    by this write: the old cookies overwrote the fresh ones, or a reset
+    account's session came back. The check and the write run under the
+    fileio.exclusive() guard that every session.json writer and Reset take.
+
+    A file that exists but can't be read or parsed holds no usable session,
+    so it is replaced: dropping the refreshed cookies there could leave the
+    next poll with only a session the portal has already rotated away.
+    """
+    with fileio.exclusive(SESSION_FILE):
+        try:
+            current = load_json(SESSION_FILE)
+        except FileNotFoundError:
+            return False  # Reset account removed it; don't bring it back
+        except (OSError, ValueError):
+            current = None
+        if isinstance(current, dict) and current.get("captured_at") != session.get("captured_at"):
+            return False
+        save_json(SESSION_FILE, session)
+    return True
+
+
+def publish_schedule(logger, status):
+    """save_status() for loop()'s countdown bookkeeping, which runs outside
+    the run_check() guard: a failed write (a Windows sharing conflict that
+    outlasts fileio.replace()'s retry, a full disk) is logged and retried on
+    the next write instead of ending the poll thread. The schedule itself
+    lives in memory; only the dashboard's copy goes stale meanwhile."""
+    try:
+        save_status(status)
+    except OSError:
+        logger.exception("outcome=status_write_failed stage=schedule")
 
 
 def is_paused():
@@ -408,7 +463,9 @@ def is_urgent(fastest_dt, config):
 
 
 def update_status(status, outcome, message="", current_hits=None, urgent=False):
-    status["last_check"] = datetime.now().isoformat()
+    # With its UTC offset, like the other dashboard times below: the browser
+    # may be in another time zone than the server.
+    status["last_check"] = datetime.now().astimezone().isoformat()
     status["outcome"] = outcome
     status["message"] = message
     status["urgent"] = urgent
@@ -461,6 +518,35 @@ def push_ntfy(logger, topic, title, message, priority="default", tags=None):
     else:
         logger.info("outcome=push_failed reason=%s status=%s", outcome.kind, outcome.http_status)
     return outcome
+
+
+def _last_alert_signature(dash_status):
+    """Signature of the last slot whose phone alert ntfy accepted.
+
+    Kept apart from "last_push_signature", which only gates
+    trigger_open_browser(): a push that fails (HTTP 503, network error) must
+    stay pending so the next poll retries it, while the browser must still
+    open once. A status.json written before this key existed falls back to
+    "last_push_signature", so an upgrade does not repeat an alert for the
+    slot it already announced. The fallback is stored on first read: once
+    "last_push_signature" moves on, a failed alert must not inherit it.
+    """
+    return dash_status.setdefault("last_alert_signature", dash_status.get("last_push_signature"))
+
+
+def _send_slot_alert(logger, config, hit):
+    """Push the urgent slot alert. True only if ntfy accepted it."""
+    if not config.get("phone_alerts", True) or not config.get("ntfy_topic"):
+        return False
+    body = "{} · {} · {}".format(
+        datetime.fromisoformat(hit["datetime"]).strftime("%a %d %b, %H:%M"),
+        short_word(hit["word"]),
+        _spots_label(hit["places"]),
+    )
+    outcome = push_ntfy(logger, config["ntfy_topic"], "Slot within range!", body, priority="urgent")
+    if outcome.ok:
+        logger.info("outcome=slot_alert_sent detail=%r", hit)
+    return outcome.ok
 
 
 def _handle_auth_expired(logger, dash_status, config, status, stage):
@@ -705,12 +791,11 @@ def run_check(logger, dash_status):
     # first-run setup and right after the app module's Reset account, where the poll
     # thread keeps ticking while the user sits on the login screen — notifying
     # meant a critical popup every INTERVAL seconds. The dashboard already
-    # shows it. Caught rather than exists()-checked because Reset account can
+    # shows it. Read rather than exists()-checked because Reset account can
     # unlink the file from an HTTP thread between the check and the read.
-    try:
-        config = load_json(CONFIG_FILE)
-    except FileNotFoundError:
-        logger.info("outcome=setup_incomplete detail=missing_config")
+    config = load_object(CONFIG_FILE)
+    if config is None:
+        logger.info("outcome=setup_incomplete detail=missing_or_damaged_config")
         update_status(dash_status, "setup_incomplete", "Waiting for setup to be completed")
         return
 
@@ -722,7 +807,10 @@ def run_check(logger, dash_status):
     # the moment RetryBackoff.record_success() does (any successful login).
     dash_status["relogin_manual_required"] = auth_launch.automatic_relogin_paused(config)
 
-    if not SESSION_FILE.exists():
+    # A damaged file holds no session either: log in again rather than fail on
+    # it every poll.
+    session = load_object(SESSION_FILE)
+    if session is None:
         logger.info("outcome=auth_missing")
         dash_status["session_expires_estimate"] = None
         if config.get("login_method", "mobywatel") != "profil_zaufany":
@@ -742,7 +830,6 @@ def run_check(logger, dash_status):
         logger.info("outcome=setup_incomplete detail=booking_config_incomplete")
         update_status(dash_status, "setup_incomplete", "Waiting for setup to be completed")
         return
-    session = load_json(SESSION_FILE)
     captured_at = session.get("captured_at")
     # Only mObywatel needs this on the dashboard: that session ends in a
     # manual QR rescan, so a countdown is a genuine heads-up. PZ relogs
@@ -751,7 +838,7 @@ def run_check(logger, dash_status):
     # just clutter - same reasoning as the two login_method-gated
     # notifications above/below this function.
     dash_status["session_expires_estimate"] = (
-        datetime.fromtimestamp(captured_at + SESSION_ESTIMATED_LIFETIME_SECONDS).isoformat()
+        datetime.fromtimestamp(captured_at + SESSION_ESTIMATED_LIFETIME_SECONDS).astimezone().isoformat()
         if captured_at and config.get("login_method", "mobywatel") != "profil_zaufany"
         else None
     )
@@ -781,7 +868,7 @@ def run_check(logger, dash_status):
         status, refresh_limit, refresh_remaining, refresh_reset, refresh_retry_after,
     )
     if status == 204:
-        save_json(SESSION_FILE, session)
+        save_refreshed_session(session)
         logger.info("outcome=refresh_ok status=%s", status)
     elif status is None:
         # do_request returns None for URLError — i.e. we never reached the
@@ -1023,7 +1110,7 @@ def run_check(logger, dash_status):
         )
         return
 
-    save_json(SESSION_FILE, session)
+    save_refreshed_session(session)
 
     hits.sort(key=lambda h: h[2])
     hit_dicts = [
@@ -1050,30 +1137,32 @@ def run_check(logger, dash_status):
         fastest = fastest_of(hit_dicts)
         urgent = is_urgent(datetime.fromisoformat(fastest["datetime"]), config)
         if urgent:
-            if push_signature(fastest) != dash_status.get("last_push_signature"):
-                if config.get("phone_alerts", True):
-                    push_body = "{} · {} · {}".format(
-                        datetime.fromisoformat(fastest["datetime"]).strftime("%a %d %b, %H:%M"),
-                        short_word(fastest["word"]),
-                        _spots_label(fastest["places"]),
-                    )
-                    push_ntfy(
-                        logger,
-                        config.get("ntfy_topic"),
-                        "Slot within range!",
-                        push_body,
-                        priority="urgent",
-                    )
-                    logger.info("outcome=push_sent detail=%r", fastest)
-                dash_status["last_push_signature"] = push_signature(fastest)
-                booking_launch.trigger_open_browser(logger, config, target_hit=fastest)
+            signature = push_signature(fastest)
+            if signature != _last_alert_signature(dash_status):
+                # On failure clear the marker rather than keep an older slot:
+                # if that slot returns as the fastest, it is alerted again.
+                sent = _send_slot_alert(logger, config, fastest)
+                dash_status["last_alert_signature"] = signature if sent else None
+            if signature != dash_status.get("last_push_signature"):
+                launch = booking_launch.trigger_open_browser(logger, config, target_hit=fastest)
+                # Like the alert above, a launch that failed outright stays
+                # pending so the next poll tries again. Every other outcome
+                # (opened, one already open, disabled, no browser) settles
+                # this slot. On failure the marker is cleared rather than
+                # left on an older slot, so that slot reopens if it returns,
+                # matching the alert marker above.
+                dash_status["last_push_signature"] = (
+                    signature if launch != booking_launch.TRIGGER_LAUNCH_FAILED else None
+                )
         else:
             dash_status["last_push_signature"] = None
+            dash_status["last_alert_signature"] = None
 
         update_status(dash_status, "slot_found", "", hit_dicts, urgent=urgent)
     else:
         logger.info("outcome=no_slot status=%s", status)
         dash_status["last_push_signature"] = None
+        dash_status["last_alert_signature"] = None
         update_status(dash_status, "no_slot", "", hit_dicts)
 
 
@@ -1082,11 +1171,16 @@ def configured_poll_interval(default=DEFAULT_POLL_INTERVAL_SECONDS):
     Settings save (the app module's /setup) takes effect on the very next wait
     instead of needing the poll thread restarted. `default` is only used
     when config.json doesn't exist yet or predates this setting."""
+    # Called from loop() outside its run_check() guard, so it must not raise:
+    # a hand-edited config (malformed JSON, "60" as a string) used to end the
+    # poll thread while the dashboard kept showing a countdown.
     try:
         config = load_json(CONFIG_FILE)
-    except FileNotFoundError:
+        seconds = config.get("poll_interval_seconds", default)
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+            seconds = default
+    except (OSError, ValueError, AttributeError):
         return default
-    seconds = config.get("poll_interval_seconds", default)
     return min(MAX_POLL_INTERVAL_SECONDS, max(MIN_POLL_INTERVAL_SECONDS, seconds))
 
 
@@ -1231,15 +1325,15 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
                 remaining = max(0.0, rate_limit_until - time.time())
                 if remaining <= 0:
                     dash_status["next_check_at"] = None
-                    save_status(dash_status)
+                    publish_schedule(logger, dash_status)
                     # run_check() clears the expired banner and, if still
                     # paused, records that Resume needs the check-now/wait UI.
                     break
 
                 dash_status["next_check_at"] = datetime.fromtimestamp(
                     rate_limit_until
-                ).isoformat()
-                save_status(dash_status)
+                ).astimezone().isoformat()
+                publish_schedule(logger, dash_status)
 
                 wake_event.clear()
                 # Re-read durable state after clear() so a Pause/Resume edge
@@ -1253,7 +1347,7 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
                 if dash_status.pop("force_check_now", False):
                     logger.info("outcome=poll_due detail=expired_rate_limit_user_check_now")
                     dash_status["next_check_at"] = None
-                    save_status(dash_status)
+                    publish_schedule(logger, dash_status)
                     break
 
                 # Settings may change the ordinary polling interval while a
@@ -1281,7 +1375,7 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
                     )
 
                 dash_status["next_check_at"] = None
-                save_status(dash_status)
+                publish_schedule(logger, dash_status)
 
                 wake_event.clear()
                 if not is_paused():
@@ -1317,13 +1411,13 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
             if dash_status.pop("force_check_now", False):
                 logger.info("outcome=poll_due detail=expired_rate_limit_user_check_now")
                 dash_status["next_check_at"] = None
-                save_status(dash_status)
+                publish_schedule(logger, dash_status)
                 break
 
             remaining = max(0.0, deadline_mono - time.monotonic())
             if remaining <= 0:
                 dash_status["next_check_at"] = None
-                save_status(dash_status)
+                publish_schedule(logger, dash_status)
                 break
 
             # Derive the public wall-clock timestamp afresh from the one true
@@ -1331,8 +1425,8 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
             # pre-pause deadline after Resume.
             dash_status["next_check_at"] = datetime.fromtimestamp(
                 time.time() + remaining
-            ).isoformat()
-            save_status(dash_status)
+            ).astimezone().isoformat()
+            publish_schedule(logger, dash_status)
 
             wake_event.clear()
             if is_paused():
@@ -1353,7 +1447,7 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
             if dash_status.pop("force_check_now", False):
                 logger.info("outcome=poll_due detail=expired_rate_limit_user_check_now")
                 dash_status["next_check_at"] = None
-                save_status(dash_status)
+                publish_schedule(logger, dash_status)
                 break
 
             # A Settings save resets the local countdown only when the polling

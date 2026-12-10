@@ -151,6 +151,19 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   needs a preflight this server never answers — which is also why every `fetch(..., {method:
   'POST'})` in `web/templates.py`, including the body-less ones, sends that header. Imports nothing
   from the project, so neither `app.py` nor `web/server.py` has to depend on the other for it.
+  `INFO_KIEROWCA_ALLOWED_HOSTS` (empty by default; set by the Docker deployment in
+  `docs/DOCKER.md`) adds exact extra `Host` names and their own http/https origins, nothing else.
+  Where the server listens is separate: `app.BIND_HOST` is `0.0.0.0` only in the container's
+  `SERVICE_MODE`, which `compose.yaml` publishes on the host's loopback.
+- `Dockerfile`, `compose.yaml`, `docker/` — the container for always-on servers (`docs/DOCKER.md`):
+  the same app plus Xvfb, x11vnc and noVNC for the mObywatel login. `paths.SERVICE_MODE`
+  (`INFO_KIEROWCA_SERVICE=1`, set by the image) turns off what can't work there: Profil Zaufany,
+  Quit, `systemd-run`. Automatic booking does run there (2026-12-10, by user request): its
+  Chromium is headed on the Xvfb screen the noVNC viewer shows, and it follows the same
+  `auto_open_browser`/`auto_select_slot`/`auto_confirm_reschedule` toggles; only the manual
+  Open browser button ignores `auto_open_browser` in the container. `docker/entrypoint.sh` deletes leftover PID lock files
+  (Xvfb, relogin, Chromium) on start: a hard kill skips its cleanup, PIDs repeat in the next
+  container, and Xvfb then refused to start on every restart. The `docker` CI job covers that.
 - `tools/pull_session_cookies.py` — pulls session cookies from a running Chrome via remote-debugging
   port; writes them into `session.json`. Manual: you launch Chrome and log in first.
 - `src/info_kierowca_notifier/auth/session.py` — launches Chrome (via `find_chrome()`: `CHROME_CANDIDATES` PATH names
@@ -339,8 +352,12 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   reasoning, as `booking.launch.trigger_open_browser()`'s `RESCHEDULE_LOG_FILE` below: a detached, auto-triggered
   run's own `print()`s (which browser binary got picked, any exception inside `try_auto_click()`,
   which target it clicked) were previously unreachable. `main()` reconfigures stdout/stderr to
-  line-buffered on startup so those prints actually land in the file promptly instead of sitting in
-  a full buffer for however long the QR wait takes. `notify_desktop()` (the local best-effort
+  line-buffered on startup so those lines actually land in the file promptly instead of sitting in
+  a full buffer for however long the QR wait takes. The helper writes diagnostics through
+  `auth.diagnostics.log()`, not bare `print()`: the launcher passes `--utf8-output` and `main()`
+  reconfigures both streams with `errors="backslashreplace"`, because a Windows console code page
+  such as CP1251 cannot encode Polish labels like "Zaloguj się" and the resulting
+  `UnicodeEncodeError` used to kill the mObywatel login (#109). `notify_desktop()` (the local best-effort
   desktop toast alongside the ntfy phone push — same function name duplicated in `src/info_kierowca_notifier/notifier.py` as
   `notify()`, for the same circular-import reason as elsewhere in this project) used `notify-send`
   only, which is Linux-only and silently no-ops elsewhere; both now branch to `osascript` on macOS
@@ -386,6 +403,15 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
     `info-kierowca-dashboard.service` with no Settings modal behind it (see this file's own docstring
     notes above), so wiring a click handler here would silently do nothing on that path.
     `paths.empty_status()` carries the key (`False`) for schema consistency with `session_expires_estimate`/`paused`, though the JS treats a missing key as falsy regardless.
+- `src/info_kierowca_notifier/auth/qr_push.py` — pushes each mObywatel login code to ntfy
+  (2026-12-09, by user request: scanning the noVNC viewer was impractical). A script registered
+  on the login tab records `login.mobywatel.gov.pl`'s `api/login/auth/qr-code` response
+  (`{token, value}`; the app uses XHR, confirmed live). The push's Click/action URL is
+  `mobywatel://app/institutions?qrCode=<token>`, the same link the page's own mobile
+  "Przejdź do aplikacji" button opens, and the QR PNG is attached. `QrLoginPusher.tick()` runs
+  from `wait_for_cookies()`'s `on_tick`, clicks "Odśwież kod QR" after the 5-minute expiry, and
+  stops after `MAX_PUSHED_CODES`. Gated by `phone_alerts_relogin`, not by `--no-phone-push`
+  (it is the login itself, not an alert).
 - `src/info_kierowca_notifier/browser/cdp.py` — shared Chrome DevTools Protocol helpers used by `tools/pull_session_cookies.py`,
   `src/info_kierowca_notifier/auth/session.py`, and `src/info_kierowca_notifier/booking/reschedule.py` (cookie reads *and* writes via
   `Storage.getCookies`/`setCookies`, JS eval in the page, navigation, and registering a script to
@@ -433,7 +459,17 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   against date/time/type/center. `auto_confirm_reschedule` (`--confirm-reschedule`) then clicks
   step 4's "Zapisz i przejdź dalej" once via `click_confirm_once()`, which makes the portal itself
   POST `Reservations/create` — **a new reservation; the existing booking is not cancelled**, and
-  the browser is left open for any confirmation/payment. Steps 2, 3 and 4 share that button label,
+  the browser is left open for any confirmation/payment. When the create API answers 2xx or step 5
+  appears, the helper treats the reservation as created (2026-12-10, by user request): it writes the
+  slot's date to `current_slot_date` (the reservation path never did, so after the 15-minute gate a
+  later-but-still-earlier-than-the-old-date slot could be booked again), pushes "RESERVED - pay by
+  HH:MM" with a Click link to `/cases`, then sleeps in the detached helper and pushes one reminder
+  `PAYMENT_REMINDER_MINUTES` before the deadline. The deadline comes from the create response
+  (`deadline_from_payload()`: a near-future timestamp under a pay/expiry-like key), else from step-5
+  text (`payment_text_js()`), else `PAYMENT_WINDOW_MINUTES` (30, as reported by the user — **not
+  confirmed live**) from the click. `RESERVATION_DIAG create_response_keys=` logs the response's key
+  names, never values, so the first live run shows where the portal really puts the deadline.
+  Steps 2, 3 and 4 share that button label,
   so every click before the final one goes through `_poll_until_truthy(..., strict=True)`: a CDP
   exception means "outcome unknown" and the flow stops instead of retrying, because a retried
   step-3 click could land on step 4. Developed and live-tested by a contributor (dragon791,
@@ -639,6 +675,14 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   `src/info_kierowca_notifier/paths.py`'s `CONFIG_DIR`/`STATE_DIR` with the source/systemd path so switching between "ran the
   binary" and "ran from source" never loses config/session/history. Detects an already-running
   instance on the dashboard port and just opens a browser tab at it instead of binding twice.
+  - Startup must work or say why not (#122). `check_storage()` really creates and deletes a file in
+    both directories before the logger opens, and `fail_startup()` reports the reason: a message box
+    on Windows without a console, where `notifier.notify()` does nothing. The port is bound before
+    the poll thread starts, so a second copy never searches; `allow_reuse_address` is off on Windows,
+    where it would let two copies share the port. Create private directories with
+    `fileio.make_private_dir()`, never `mkdir(mode=0o700)` + `chmod`: on Windows the first can lock
+    the user out and the second can be denied. Read JSON state with `notifier.load_object()` where a
+    damaged file should count as a missing one.
   - `POST /test-push` sends a one-off ntfy message so the user can confirm their topic works;
     `POST /reset-account` deletes `config.json`+`session.json` and drops back to first-run (the
     poll thread keeps running through it, which is why the missing-config path is the silent
@@ -862,7 +906,10 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
 - `~/.local/state/info-kierowca-notifier/reschedule.log` — plain append-only log of
   `booking/reschedule.py`'s own `print()`s when auto-triggered, including every fail-closed
   abstention reason from the slot/summary matching; chmod 0600 like every other state file (it
-  inherited the umask until 2026-08-11). `reschedule-diagnostics/` (0700) holds the per-transaction
+  inherited the umask until 2026-08-11). Written as UTF-8: `booking.launch` passes `--utf8-output` and
+  `reservation.main()` calls `console.configure_output()` (shared with `auth/session.py`), since a
+  redirected stream otherwise takes the locale code page and a CP1251 Windows machine crashed the
+  helper on the first Polish WORD name or label (#111). `notifier.log` is UTF-8 for the same reason. `reschedule-diagnostics/` (0700) holds the per-transaction
   sanitised traces, and `reschedule-confirm-cooldown` is the 15-minute repeat-confirm gate.
 - `~/.local/state/info-kierowca-notifier/auto-refresh.log` — plain append-only log of
   `src/info_kierowca_notifier/auth/session.py`'s own `print()`s when auto-triggered (see `src/info_kierowca_notifier/auth/session.py`

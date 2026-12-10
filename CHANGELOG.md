@@ -5,6 +5,49 @@ All notable changes to **Info Kierowca Notifier** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
+## [2.6.1] - 2026-12-08
+Fixes a startup crash on Windows and other cases where the app stopped working without saying why. Thanks @tutuu9 for the report and fix (#122, #123).
+
+### Fixed
+- Windows: the app no longer crashes on startup with `PermissionError` (WinError 5) when it isn't allowed to change the attributes of its state folder (#122, #123).
+- If the config or state folder can't be used at all, the app names the folder and explains what to do instead of crashing. On Windows this and other startup errors are shown in a message box (#124).
+- Windows: folders created by the app keep the permissions of your user profile, so running from source as administrator can't lock you out of them later (#123).
+- Windows: two copies of the app can no longer run and search at the same time (#124).
+- A damaged `session.json` starts a new login instead of making every check fail, and a damaged `config.json` no longer stops the main page and Settings from loading (#124).
+- Settings and session files are flushed to disk when saved, so a power cut is less likely to damage them (#124).
+
+## [2.6.0] - 2026-12-07
+Docker support for always-on Linux servers. Thanks @tutuu9 for proposing and building it (#115, #118).
+
+### Added
+- Docker Compose setup for running the app on a server without a desktop. The mObywatel QR code is shown through a password-protected browser viewer. Profil Zaufany login and automatic booking are not available in the container. See `docs/DOCKER.md` (#118).
+- Optional `INFO_KIEROWCA_ALLOWED_HOSTS` setting for opening the dashboard through a private host name. It is empty by default, so only localhost is accepted (#118).
+
+### Changed
+- The dashboard, login and Settings pages fit phone screens, and the toolbar is always visible on touch devices (#118).
+- CI now builds the Docker image and checks startup, the Chromium sandbox, port exposure and recovery after hard kills (#118).
+
+### Fixed
+- The dashboard's countdowns are correct when it is viewed from a different time zone than the app runs in (#118).
+
+## [2.5.1] - 2026-12-06
+Bug fixes, mostly for Windows and for notifications. Thanks @tutuu9 for the reports and fixes in #108 and #110.
+
+### Fixed
+- Windows: mObywatel login and the booking helper no longer crash when logging Polish text on systems with a non-Polish code page such as CP1251 (#109, #110, #111, #112).
+- A slot alert that ntfy temporarily failed to accept is retried on later checks (up to two retries) instead of being marked as sent (#107, #108).
+- Push notifications with non-ASCII characters in the title, including the one sent after an automatic reservation, are now sent (#113).
+- Checking no longer stops silently after a failed status write or an invalid `poll_interval_seconds` in a hand-edited config (#113).
+- A check running at the same time can no longer undo a fresh login or Reset account (#113, #114).
+- A booking browser that failed to launch is retried, and auto-confirm is no longer held back for 15 minutes when the helper exits before submitting anything (#113).
+- An unreadable relogin backoff file no longer bypasses the limit of 3 failed automatic Profil Zaufany logins (#113).
+- Two login helpers started close together can no longer both run and submit the Profil Zaufany password twice (#114).
+- Windows: saving or deleting state files is retried briefly while another process has them open, and state files are always read and written as UTF-8 (#114).
+
+### Changed
+- Running from source now requires Python 3.10 or newer (#103). The downloadable apps are not affected.
+- The test suite now also runs on Windows in CI (#116).
+
 ## [2.5.0] - 2026-10-15
 First release from this repository since 2.3.1. Includes the 2.4.x work by @dragon791 (#95, merged via #96; details in the 2.4.x entries below). Highlights and follow-up fixes:
 

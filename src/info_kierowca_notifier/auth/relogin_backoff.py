@@ -5,9 +5,10 @@ share between a detached relogin helper and the notifier that launches it, and
 is intentionally generic so another authentication flow can reuse it later.
 """
 import json
-import os
 import time
 from pathlib import Path
+
+from info_kierowca_notifier import fileio
 
 # Repeatedly retrying a wrong Profil Zaufany password or an expired/rejected
 # SMS code unattended risks tripping the identity provider's own temporary
@@ -59,25 +60,22 @@ class RetryBackoff:
                     or next_attempt_at - last_failure_at > self.max_delay):
                 raise ValueError("invalid or stale backoff state")
             return state
-        except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        except FileNotFoundError:
+            # Nothing to discard. Deleting here could remove a failure record
+            # another process published between our open() and the unlink.
+            return None
+        except OSError:
+            # Unreadable is not "no failures": treating it so would let an
+            # automatic Profil Zaufany attempt bypass the failure cap. Raise,
+            # so the caller launches nothing this time.
+            raise
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
             self.clear()
             return None
 
     def _save(self, state):
-        # See relogin_control._atomic_write()'s comment: mode= only applies
-        # at creation, so the explicit chmod also backfills a directory
-        # (STATE_DIR in every real caller) that predates this fix.
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.path.parent.chmod(0o700)
-        temporary = self.path.with_suffix(self.path.suffix + ".tmp")
-        try:
-            with temporary.open("w", encoding="utf-8") as f:
-                json.dump(state, f, sort_keys=True)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temporary, self.path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        fileio.make_private_dir(self.path.parent)
+        fileio.write_private_text(self.path, json.dumps(state, sort_keys=True))
 
     def state(self):
         """Return a copy of the valid state, if an automatic retry is delayed."""
@@ -119,7 +117,10 @@ class RetryBackoff:
         self.clear()
 
     def clear(self):
+        """Best-effort: a file another process briefly holds open on Windows
+        must not turn a just-completed login into a recorded failure, or make
+        the poll thread's paused-relogin check raise."""
         try:
-            self.path.unlink()
-        except FileNotFoundError:
+            fileio.unlink(self.path)
+        except OSError:
             pass
