@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from typing import Optional
 
-from info_kierowca_notifier import tls_transport
+from info_kierowca_notifier import telegram_transport, tls_transport
 
 
 NTFY_URL = "https://ntfy.sh"
@@ -69,6 +69,39 @@ def header_value(text):
 
 
 def push_ntfy(
+    topic, title, message, priority="default", tags=None, *,
+    click=None, actions=None, attachment=None, filename=None, timeout=DEFAULT_TIMEOUT,
+    copy_text=None,
+):
+    """Send one notification to Telegram (when configured) and to ntfy.
+
+    Telegram goes first and needs no topic; see :mod:`telegram_transport`
+    for why it exists. The result counts as delivered when either channel
+    accepted it, so a caller that retries failed pushes does not repeat one
+    that already reached the phone. ``copy_text`` is shown in Telegram as
+    tap-to-copy text (the mObywatel login code); ntfy ignores it.
+    """
+    telegram_detail = None
+    telegram_ok = False
+    if telegram_transport.configured():
+        telegram_ok, telegram_detail = telegram_transport.send(
+            title, message, priority=priority, click=click, attachment=attachment,
+            copy_text=copy_text, timeout=timeout,
+        )
+    if not topic and telegram_detail is not None:
+        return NotificationOutcome(SUCCESS if telegram_ok else NETWORK_ERROR, telegram_detail)
+    outcome = _push_ntfy_only(
+        topic, title, message, priority, tags, click=click, actions=actions,
+        attachment=attachment, filename=filename, timeout=timeout,
+    )
+    if telegram_detail is None:
+        return outcome
+    detail = f"{telegram_detail} ntfy: {outcome.detail}"
+    kind = SUCCESS if (telegram_ok or outcome.ok) else outcome.kind
+    return NotificationOutcome(kind, detail, outcome.http_status)
+
+
+def _push_ntfy_only(
     topic, title, message, priority="default", tags=None, *,
     click=None, actions=None, attachment=None, filename=None, timeout=DEFAULT_TIMEOUT,
 ):

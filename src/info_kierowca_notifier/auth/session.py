@@ -46,6 +46,7 @@ from info_kierowca_notifier.console import configure_output
 from info_kierowca_notifier.auth import sms as sms_provider
 from info_kierowca_notifier import fileio
 from info_kierowca_notifier import ntfy_transport
+from info_kierowca_notifier import telegram_transport
 from info_kierowca_notifier.auth import relogin_control
 from info_kierowca_notifier.auth import qr_push
 
@@ -513,6 +514,14 @@ def push_qr_code(link, image, number):
         f"Tap to open mObywatel and confirm the login (code valid for {minutes} minutes)."
         + (" The attached QR works from another screen." if image else "")
     )
+    # Telegram cannot open a mobywatel:// link, so there the code itself is
+    # shown as tap-to-copy text: mObywatel → Kod QR accepts it pasted.
+    code = link[len(qr_push.DEEP_LINK_PREFIX):] if link.startswith(qr_push.DEEP_LINK_PREFIX) else None
+    if code and telegram_transport.configured():
+        message += (
+            " In Telegram: tap the code below to copy it, then in mObywatel open "
+            "Kod QR and paste it."
+        )
     return ntfy_transport.push_ntfy(
         topic,
         "info-kierowca: log in with mObywatel",
@@ -523,6 +532,7 @@ def push_qr_code(link, image, number):
         actions=[{"action": "view", "label": "Open mObywatel", "url": link, "clear": True}],
         attachment=image,
         filename="mobywatel-qr.png" if image else None,
+        copy_text=code,
     )
 
 
