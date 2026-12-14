@@ -21,6 +21,14 @@ services:
       # Optional Telegram delivery next to ntfy (docs/DOCKER.md). Set both in .env.
       INFO_KIEROWCA_TELEGRAM_BOT_TOKEN: ${INFO_KIEROWCA_TELEGRAM_BOT_TOKEN:-}
       INFO_KIEROWCA_TELEGRAM_CHAT_ID: ${INFO_KIEROWCA_TELEGRAM_CHAT_ID:-}
+      # Optional wake-up alarm for urgent pushes (Pushover emergency priority).
+      INFO_KIEROWCA_PUSHOVER_TOKEN: ${INFO_KIEROWCA_PUSHOVER_TOKEN:-}
+      INFO_KIEROWCA_PUSHOVER_USER: ${INFO_KIEROWCA_PUSHOVER_USER:-}
+      # Optional unattended Profil Zaufany login (docs/DOCKER.md): the SMS
+      # code arrives from the phone, the password from a Docker secret that
+      # compose.pz.yaml mounts.
+      INFO_KIEROWCA_SMS_WEBHOOK_TOKEN: ${INFO_KIEROWCA_SMS_WEBHOOK_TOKEN:-}
+      INFO_KIEROWCA_PZ_USERNAME: ${INFO_KIEROWCA_PZ_USERNAME:-}
     ports:
       # Host loopback only. Reach these through SSH or a private VPN proxy.
       - "127.0.0.1:8787:8787"  # dashboard

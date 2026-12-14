@@ -27,6 +27,8 @@ from datetime import date, datetime, timedelta
 from info_kierowca_notifier.auth import session as auto_refresh_session
 from info_kierowca_notifier.auth import credentials as credential_store
 from info_kierowca_notifier.auth import sms as sms_provider
+from info_kierowca_notifier.auth import container_pz
+from info_kierowca_notifier.auth import sms_webhook
 from info_kierowca_notifier.web import guard
 from info_kierowca_notifier.web import server as dashboard_server
 from info_kierowca_notifier import notifier
@@ -116,7 +118,28 @@ def for_service_mode(page):
 
 
 def supported_login_methods():
-    return ("mobywatel",) if SERVICE_MODE else ("mobywatel", "profil_zaufany")
+    if not SERVICE_MODE:
+        return ("mobywatel", "profil_zaufany")
+    # The container has no keyring: Profil Zaufany only with a Docker secret
+    # and the phone's SMS webhook (auth.container_pz).
+    return ("profil_zaufany",) if container_pz.enabled() else ("mobywatel",)
+
+
+def container_pz_mode():
+    """The container logs in with Profil Zaufany, set up from its environment.
+
+    login_method and pz_username then come from the environment rather than
+    the wizard, which keeps showing its container (mObywatel) layout: the
+    password lives in a Docker secret, not in the keyring the wizard's
+    Profil Zaufany fields would save to.
+    """
+    return SERVICE_MODE and container_pz.enabled()
+
+
+def apply_container_pz(config):
+    config["login_method"] = "profil_zaufany"
+    config["pz_username"] = container_pz.username()
+    return config
 
 
 def drop_unsupported_login_method(logger):
@@ -128,6 +151,12 @@ def drop_unsupported_login_method(logger):
     """
     config = notifier.load_object(notifier.CONFIG_FILE)
     if config is None:
+        return
+    if container_pz_mode():
+        if (config.get("login_method") != "profil_zaufany"
+                or config.get("pz_username") != container_pz.username()):
+            notifier.save_json(notifier.CONFIG_FILE, apply_container_pz(config))
+            logger.info("outcome=login_method_changed detail=container_profil_zaufany")
         return
     if config.get("login_method", "mobywatel") not in supported_login_methods():
         config["login_method"] = "mobywatel"
@@ -677,6 +706,14 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
             self._send(404, b"not found", "text/plain")
 
     def do_POST(self):
+        if sms_webhook.is_webhook_path(self.path):
+            # The phone's Shortcuts automation: no browser, so no Origin, and
+            # it posts the SMS as plain text. The secret token, not the JSON
+            # Content-Type, is what keeps cross-site requests out here, so
+            # only the Host check applies.
+            if self.guard_get():
+                self._handle_pz_sms()
+            return
         if not self.guard_post():
             return
         if self.path == "/setup":
@@ -708,6 +745,41 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
             self._handle_test_google_messages()
         else:
             self._send(404, b"not found", "text/plain")
+
+    def _handle_pz_sms(self):
+        """The phone forwards a Profil Zaufany SMS here (auth.sms_webhook).
+
+        The token comes in the path (POST /pz-sms/<token>, one link to paste
+        into Shortcuts) or as a Bearer header; the endpoint exists only while
+        it is configured. The body is the SMS as plain text, or JSON with a
+        "text" field. Only the code and the SMS timestamp are kept; neither
+        the text, the code nor the path is logged.
+        """
+        if not sms_webhook.configured():
+            self._send(404, b"not found", "text/plain")
+            return
+        if not sms_webhook.authorized_request(self.path, self.headers.get("Authorization")):
+            AppHandler.logger.info("outcome=pz_sms_rejected detail=unauthorized")
+            self._send_json(401, {"ok": False, "error": "Unauthorized."})
+            return
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        if length > sms_webhook.MAX_BODY_BYTES:
+            self._send_json(413, {"ok": False, "error": "Too large."})
+            return
+        raw = self.rfile.read(length) if length else b""
+        text = sms_webhook.text_from_body(raw, self.headers.get("Content-Type"))
+        try:
+            result = sms_webhook.record_sms(text)
+        except OSError:
+            AppHandler.logger.warning("outcome=pz_sms_store_failed")
+            self._send_json(500, {"ok": False, "error": "Could not store the code."})
+            return
+        if result != sms_webhook.STORED:
+            AppHandler.logger.info("outcome=pz_sms_ignored detail=not_a_pz_sms")
+            self._send_json(422, {"ok": False, "error": "Not a Profil Zaufany SMS."})
+            return
+        AppHandler.logger.info("outcome=pz_sms_received")
+        self._send_json(200, {"ok": True})
 
     def _set_paused(self, paused, resume_choice=None):
         """Apply pause/resume immediately and keep the dashboard in sync.
@@ -884,12 +956,16 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
         if payload is None:
             return
         method = payload.get("login_method", "mobywatel")
+        if container_pz_mode():
+            method = "profil_zaufany"
         if method not in supported_login_methods():
             self._send_json(400, {"ok": False, "error": "Unsupported authentication method."})
             return
         config = self._load_config_or_empty()
         config["login_method"] = method
-        if method == "profil_zaufany":
+        if container_pz_mode():
+            apply_container_pz(config)
+        elif method == "profil_zaufany":
             username = (payload.get("pz_username") or "").strip()
             password = payload.get("pz_password")
             if not username or not isinstance(password, str) or not password:
@@ -928,13 +1004,20 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
             previous = self._load_config_or_empty()
             payload.setdefault("login_method", previous.get("login_method", "mobywatel"))
             payload.setdefault("pz_username", previous.get("pz_username", ""))
+            if container_pz_mode():
+                apply_container_pz(payload)
             config = build_config(payload)
         except ValueError as e:
             self._send_json(400, {"ok": False, "error": str(e)})
             return
         password = payload.get("pz_password")
         try:
-            warning = persist_settings_credentials(previous, config, password)
+            if container_pz_mode():
+                # The password is a Docker secret; nothing to store here.
+                notifier.save_json(notifier.CONFIG_FILE, config)
+                warning = None
+            else:
+                warning = persist_settings_credentials(previous, config, password)
         except credential_store.CredentialStorageUnavailable:
             self._send_json(503, {"ok": False, "error": "Secure credential storage is unavailable."})
             return

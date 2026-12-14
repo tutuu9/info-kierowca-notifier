@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from typing import Optional
 
-from info_kierowca_notifier import telegram_transport, tls_transport
+from info_kierowca_notifier import alarm_transport, telegram_transport, tls_transport
 
 
 NTFY_URL = "https://ntfy.sh"
@@ -81,24 +81,35 @@ def push_ntfy(
     that already reached the phone. ``copy_text`` is shown in Telegram as
     hidden tap-to-reveal text (the mObywatel login code) and
     ``telegram_button`` is a ``(label, https_url)`` button; ntfy ignores both.
+
+    An ``urgent`` push also rings the Pushover alarm when it is configured
+    (see :mod:`alarm_transport`), so a booking at night wakes you up.
     """
-    telegram_detail = None
-    telegram_ok = False
+    side_details = []
+    side_ok = False
     if telegram_transport.configured():
         telegram_ok, telegram_detail = telegram_transport.send(
             title, message, priority=priority, click=click, attachment=attachment,
             copy_text=copy_text, button=telegram_button, timeout=timeout,
         )
-    if not topic and telegram_detail is not None:
-        return NotificationOutcome(SUCCESS if telegram_ok else NETWORK_ERROR, telegram_detail)
+        side_details.append(telegram_detail)
+        side_ok = side_ok or telegram_ok
+    if priority == "urgent" and alarm_transport.configured():
+        alarm_ok, alarm_detail = alarm_transport.send(
+            title, message, click=click, timeout=timeout,
+        )
+        side_details.append(alarm_detail)
+        side_ok = side_ok or alarm_ok
+    if not topic and side_details:
+        return NotificationOutcome(SUCCESS if side_ok else NETWORK_ERROR, " ".join(side_details))
     outcome = _push_ntfy_only(
         topic, title, message, priority, tags, click=click, actions=actions,
         attachment=attachment, filename=filename, timeout=timeout,
     )
-    if telegram_detail is None:
+    if not side_details:
         return outcome
-    detail = f"{telegram_detail} ntfy: {outcome.detail}"
-    kind = SUCCESS if (telegram_ok or outcome.ok) else outcome.kind
+    detail = f"{' '.join(side_details)} ntfy: {outcome.detail}"
+    kind = SUCCESS if (side_ok or outcome.ok) else outcome.kind
     return NotificationOutcome(kind, detail, outcome.http_status)
 
 

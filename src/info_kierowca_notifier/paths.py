@@ -65,6 +65,10 @@ AUTO_REFRESH_LOG_FILE = STATE_DIR / "auto-refresh.log"
 # dashboard's /mobywatel page can hand it to the phone's mObywatel app (auth.qr_push).
 MOBYWATEL_CODE_FILE = STATE_DIR / "mobywatel-code.json"
 
+# The latest Profil Zaufany SMS code forwarded by the phone (auth.sms_webhook),
+# read by the relogin helper in place of Google Messages Web.
+PZ_SMS_CODE_FILE = STATE_DIR / "pz-sms-code.json"
+
 # Static data shipped alongside the code (and bundled into the frozen build).
 DATA_DIR = Path(__file__).parent / "data"
 WORD_CENTERS_FILE = DATA_DIR / "word_centers.json"
