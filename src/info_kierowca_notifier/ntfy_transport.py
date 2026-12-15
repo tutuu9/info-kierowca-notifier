@@ -71,7 +71,7 @@ def header_value(text):
 def push_ntfy(
     topic, title, message, priority="default", tags=None, *,
     click=None, actions=None, attachment=None, filename=None, timeout=DEFAULT_TIMEOUT,
-    copy_text=None, telegram_button=None,
+    copy_text=None, telegram_button=None, alarm=False,
 ):
     """Send one notification to Telegram (when configured) and to ntfy.
 
@@ -82,8 +82,10 @@ def push_ntfy(
     hidden tap-to-reveal text (the mObywatel login code) and
     ``telegram_button`` is a ``(label, https_url)`` button; ntfy ignores both.
 
-    An ``urgent`` push also rings the Pushover alarm when it is configured
-    (see :mod:`alarm_transport`), so a booking at night wakes you up.
+    ``alarm=True`` also rings the Pushover alarm when it is configured
+    (see :mod:`alarm_transport`). Only the "reservation created, pay now"
+    push sets it (2026-12-15, by user request): a found slot or a failed
+    attempt is not worth waking up for, only a reservation to pay.
     """
     side_details = []
     side_ok = False
@@ -94,7 +96,7 @@ def push_ntfy(
         )
         side_details.append(telegram_detail)
         side_ok = side_ok or telegram_ok
-    if priority == "urgent" and alarm_transport.configured():
+    if alarm and alarm_transport.configured():
         alarm_ok, alarm_detail = alarm_transport.send(
             title, message, click=click, timeout=timeout,
         )

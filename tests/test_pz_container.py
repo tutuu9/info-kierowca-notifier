@@ -259,7 +259,7 @@ class AlarmTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertNotIn("app-token", detail)
 
-    def test_only_urgent_pushes_ring_and_count_as_delivered(self):
+    def test_only_the_reservation_push_rings_and_counts_as_delivered(self):
         with mock.patch.dict(os.environ, ALARM_ENV), \
                 mock.patch.object(telegram_transport, "configured", return_value=False), \
                 mock.patch.object(alarm_transport, "send", return_value=(True, "rang")) as ring, \
@@ -267,10 +267,12 @@ class AlarmTests(unittest.TestCase):
                                   ntfy_transport.NotificationOutcome(
                                       ntfy_transport.NETWORK_ERROR, "down")):
             calm = ntfy_transport.push_ntfy("topic", "Logged in", "ok", priority="low")
+            found = ntfy_transport.push_ntfy("topic", "Slot within range!", "x", priority="urgent")
             ring.assert_not_called()
             self.assertFalse(calm.ok)
+            self.assertFalse(found.ok)
             urgent = ntfy_transport.push_ntfy("topic", "RESERVED", "pay", priority="urgent",
-                                              click="https://info-kierowca.pl/cases")
+                                              click="https://info-kierowca.pl/cases", alarm=True)
         ring.assert_called_once()
         self.assertTrue(urgent.ok)
 
@@ -279,9 +281,17 @@ class AlarmTests(unittest.TestCase):
                 mock.patch.object(telegram_transport, "configured", return_value=False), \
                 mock.patch.object(alarm_transport.tls_transport, "urlopen",
                                   return_value=_Response()) as opened:
-            outcome = ntfy_transport.push_ntfy(None, "Slot", "found", priority="urgent")
+            outcome = ntfy_transport.push_ntfy(None, "RESERVED", "pay", priority="urgent", alarm=True)
         self.assertTrue(outcome.ok)
         self.assertEqual(opened.call_args[0][0].full_url, alarm_transport.API_URL)
+
+    def test_booking_rings_only_when_the_reservation_exists(self):
+        from info_kierowca_notifier.booking import reservation
+        with mock.patch.object(reservation.ntfy_transport, "push_ntfy",
+                               return_value=ntfy_transport.NotificationOutcome(ntfy_transport.SUCCESS, "")) as push:
+            reservation.push_ntfy("t", "rejected", "x", priority="urgent")
+            reservation.push_ntfy("t", "RESERVED", "pay", priority="urgent", alarm=True)
+        self.assertEqual([c.kwargs["alarm"] for c in push.call_args_list], [False, True])
 
 
 if __name__ == "__main__":
