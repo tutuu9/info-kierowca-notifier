@@ -35,9 +35,9 @@ TOKEN_ENV = "INFO_KIEROWCA_PUSHOVER_TOKEN"
 USER_ENV = "INFO_KIEROWCA_PUSHOVER_USER"
 DEFAULT_TIMEOUT = 15
 EMERGENCY_PRIORITY = 2
-# Pushover's minimum retry is 30 s; once a minute is persistent without
-# being frantic, and an hour covers any payment window.
-RETRY_SECONDS = 60
+# Pushover's minimum retry, by user request (2026-12-15): once a minute
+# was not enough to wake them. An hour covers any payment window.
+RETRY_SECONDS = 30
 EXPIRE_SECONDS = 3600
 SOUND = "persistent"
 # Pushover's limits: 250 characters for a title, 1024 for a message, 512 for a URL.

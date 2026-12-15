@@ -105,7 +105,7 @@ should show `pz_sms_received` (a later login ignores it as stale).
 Telegram and ntfy cannot ring a phone that is on silent or in Sleep focus.
 Urgent pushes (a slot to book, a reservation to pay, a booking to check) can
 also go to [Pushover](https://pushover.net) as an **emergency** alarm, which
-repeats every minute until you acknowledge it:
+repeats every 30 seconds until you acknowledge it:
 
 1. Install Pushover on the phone, sign up, and allow **Critical Alerts** in
    its settings (this is what sounds through silent mode and Focus).
