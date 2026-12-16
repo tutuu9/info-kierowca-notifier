@@ -26,10 +26,60 @@ on `127.0.0.1`, and the dashboard has no login of its own. The host needs a
 security policy that lets Chromium create its sandbox namespaces (see
 [Troubleshooting](#troubleshooting)). Run one container per Info-Kierowca account.
 
+## Unattended login with Profil Zaufany and an iPhone (optional)
+
+The site ends every session after about an hour. With mObywatel each renewal
+needs your tap, so the container stops searching while you sleep. Profil
+Zaufany can log in by itself: the container types the password and reads the
+SMS code. The desktop app reads that code from Google Messages Web, which needs
+an Android phone; here an iPhone **Shortcuts** automation forwards the SMS to
+the dashboard instead.
+
+1. Generate the webhook token and add it, with your Profil Zaufany login, to
+   `.env`:
+
+   ```sh
+   echo "INFO_KIEROWCA_SMS_WEBHOOK_TOKEN=$(openssl rand -hex 24)" >> .env
+   echo "INFO_KIEROWCA_PZ_USERNAME=your-login" >> .env
+   chmod 600 .env
+   ```
+
+2. Store the password as a Docker secret the container user (uid 10001) can
+   read, then type it in yourself:
+
+   ```sh
+   mkdir -p secrets && install -m 0400 -o 10001 -g 10001 /dev/null secrets/pz_password
+   nano secrets/pz_password   # the password only, one line
+   ```
+
+3. Start with the overlay that mounts it:
+
+   ```sh
+   docker compose -f compose.yaml -f compose.pz.yaml up -d --build
+   ```
+
+   The container now logs in with Profil Zaufany: `login_method` and
+   `pz_username` come from the environment, whatever Settings shows.
+
+4. On the iPhone, in **Shortcuts → Automation → New → Message**: *Message
+   Contains* `Kod:`, then **Run Immediately**. Add one action, **Get
+   Contents of URL**: URL `https://<VPN_HOST>/pz-sms/<token>`, method
+   `POST`, request body **File** = *Shortcut Input*. The SMS goes as plain
+   text; a JSON body `{"text": ...}` or an `Authorization: Bearer <token>`
+   header with plain `/pz-sms` work too. The phone must reach the dashboard
+   over the VPN at night too (Tailscale: turn on VPN On Demand).
+
+`POST /pz-sms/<token>` exists only while the token is set and accepts only the
+PZePUAP format (`dd.mm.yyyy godz. hh:mm:ss ... Kod: 12345678`); the code and
+its timestamp are kept in the state volume until the login uses them, and
+neither is logged. Check it with a test message: lock the phone, send yourself
+an SMS in that format, and `docker compose logs notifier | grep pz_sms`
+should show `pz_sms_received` (a later login ignores it as stale).
+
 ## Telegram notifications (optional)
 
 Some hosts cannot open HTTPS to ntfy.sh. Every push (slot alerts, the
-mObywatel login code, the reservation result) can also go to Telegram:
+mObywatel login reminder, the reservation result) can also go to Telegram:
 
 1. Create a bot with @BotFather and copy its token.
 2. Send your bot `/start`, then get your numeric user id (for example from
@@ -41,14 +91,36 @@ mObywatel login code, the reservation result) can also go to Telegram:
    INFO_KIEROWCA_TELEGRAM_CHAT_ID=123456789
    ```
 
-The login code arrives as the QR image with an **Open mObywatel** button and
-the code hidden under it. The button opens the dashboard's `/mobywatel` page,
-which hands the current code to the app, so it needs the phone on the VPN the
-dashboard uses (the first `INFO_KIEROWCA_ALLOWED_HOSTS` name, over https; set
-`INFO_KIEROWCA_DASHBOARD_URL` if yours differs). As a backup, tap the hidden
-code to reveal it, tap again to copy, and paste it in mObywatel under Kod QR. ntfy keeps working
+The mObywatel login reminder has an **Open mObywatel** button to the
+dashboard's `/mobywatel` page (see below). ntfy keeps working
 alongside when its topic is set. The token stays out of `config.json` and the
 Settings page; keep `.env` private (`chmod 600 .env`).
+
+## Wake-up alarm (optional)
+
+An ntfy push cannot ring a phone that is on silent or in Sleep focus, and a
+reservation made at night has to be paid within minutes. When automatic
+booking creates a reservation, the "pay by HH:MM" push can also go to
+[Pushover](https://pushover.net) as an **emergency** alarm, which sounds
+through silent mode and repeats every 30 seconds until you acknowledge it
+(for at most an hour). A found slot or a failed attempt does not ring.
+
+1. Install Pushover on the phone, sign up, and allow **Critical Alerts** in
+   its settings (this is what sounds through silent mode and Focus).
+2. On pushover.net, copy your user key and create an application for its
+   API token.
+3. Add both to `.env` and restart:
+
+   ```sh
+   INFO_KIEROWCA_PUSHOVER_TOKEN=...
+   INFO_KIEROWCA_PUSHOVER_USER=...
+   ```
+
+4. Settings → Alerts → **Send test alarm** checks it: the test alarm stops
+   on Acknowledge, or by itself after 5 minutes.
+
+The keys stay out of `config.json` and the Settings page and are sent only to
+api.pushover.net.
 
 ## Start
 
@@ -84,13 +156,18 @@ docker compose exec notifier cat /home/notifier/.config/info-kierowca-notifier/v
 When a session expires later, open the viewer again; the app starts a new login
 there by itself. **Settings → Get new session now** starts one by hand.
 
-With an ntfy topic set and **Settings → relogin phone alerts** on, the app also
-sends each mObywatel login code to your phone. Tap the notification to open the
-mObywatel app on that login and confirm it; no viewer and no scanning needed.
-The QR image is attached for scanning from another screen. A code is valid for
-five minutes; the app fetches and sends a fresh one when it expires, up to six
-codes (half an hour) per login. After that, use **Settings → Get new session
-now**.
+If your phone reaches the dashboard over a VPN (a name in
+`INFO_KIEROWCA_ALLOWED_HOSTS`, served over https; set `INFO_KIEROWCA_DASHBOARD_URL`
+if the address differs), the app sends a login reminder with **Settings → relogin
+phone alerts** on. Tap it: the dashboard's `/mobywatel` page opens the mObywatel
+app on the waiting login, and you confirm it there. No viewer and no scanning
+needed. The phone must be on the VPN when you tap.
+
+The push only links to your own dashboard; the login code itself never travels
+through ntfy or Telegram. A notification that opens mObywatel directly did not
+come from this app, so don't confirm it. A code is valid for five minutes; the
+app fetches a fresh one when it expires and reminds you quietly, up to six codes
+(half an hour) per login. After that, use **Settings → Get new session now**.
 
 Without the push, you need to be able to scan the QR code shown in the viewer. With one phone that
 usually means showing the viewer on a second screen. If the login page offers a
