@@ -158,10 +158,16 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
 - `Dockerfile`, `compose.yaml`, `docker/` — the container for always-on servers (`docs/DOCKER.md`):
   the same app plus Xvfb, x11vnc and noVNC for the mObywatel login. `paths.SERVICE_MODE`
   (`INFO_KIEROWCA_SERVICE=1`, set by the image) turns off what can't work there: Profil Zaufany,
-  Quit, `systemd-run`. Automatic booking does run there (2026-12-10, by user request): its
-  Chromium is headed on the Xvfb screen the noVNC viewer shows, and it follows the same
+  Quit, `systemd-run`. Automatic booking does run there (maintainer sign-off 2026-12-15, #130):
+  its Chromium is headed on the Xvfb screen the noVNC viewer shows, and it follows the same
   `auto_open_browser`/`auto_select_slot`/`auto_confirm_reschedule` toggles; only the manual
-  Open browser button ignores `auto_open_browser` in the container. `docker/entrypoint.sh` deletes leftover PID lock files
+  Open browser button ignores `auto_open_browser` in the container. Profil Zaufany comes back
+  only when `auth.container_pz.enabled()`: the username and `INFO_KIEROWCA_SMS_WEBHOOK_TOKEN` in
+  the environment and the password in a Docker secret (`compose.pz.yaml`). The SMS code then
+  arrives at `POST /pz-sms/<token>` from a phone automation (`auth/sms_webhook.py`) instead of
+  Google Messages Web, which needs Android; that path skips the Origin/Content-Type POST checks
+  (a phone is not a browser) but still needs an allowed Host and the token.
+  `docker/entrypoint.sh` deletes leftover PID lock files
   (Xvfb, relogin, Chromium) on start: a hard kill skips its cleanup, PIDs repeat in the next
   container, and Xvfb then refused to start on every restart. The `docker` CI job covers that.
 - `tools/pull_session_cookies.py` — pulls session cookies from a running Chrome via remote-debugging
@@ -403,29 +409,30 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
     `info-kierowca-dashboard.service` with no Settings modal behind it (see this file's own docstring
     notes above), so wiring a click handler here would silently do nothing on that path.
     `paths.empty_status()` carries the key (`False`) for schema consistency with `session_expires_estimate`/`paused`, though the JS treats a missing key as falsy regardless.
-- `src/info_kierowca_notifier/auth/qr_push.py` — pushes each mObywatel login code to ntfy
-  (2026-12-09, by user request: scanning the noVNC viewer was impractical). A script registered
-  on the login tab records `login.mobywatel.gov.pl`'s `api/login/auth/qr-code` response
-  (`{token, value}`; the app uses XHR, confirmed live). The push's Click/action URL is
-  `mobywatel://app/institutions?qrCode=<token>`, the same link the page's own mobile
-  "Przejdź do aplikacji" button opens, and the QR PNG is attached. `QrLoginPusher.tick()` runs
-  from `wait_for_cookies()`'s `on_tick`, clicks "Odśwież kod QR" after the 5-minute expiry, and
-  stops after `MAX_PUSHED_CODES`. Gated by `phone_alerts_relogin`, not by `--no-phone-push`
-  (it is the login itself, not an alert).
+- `src/info_kierowca_notifier/auth/qr_push.py` — one-tap mObywatel relogin from the phone in the
+  container (#126, contributed in #131/#132). A script registered on the login tab records
+  `login.mobywatel.gov.pl`'s `api/login/auth/qr-code` token (the app uses XHR, confirmed live) into
+  `paths.MOBYWATEL_CODE_FILE` (0600, deleted when the login ends). The push links to the
+  dashboard's `GET /mobywatel` (`qr_push.mobywatel_page_url()`: `INFO_KIEROWCA_DASHBOARD_URL`, else
+  https on the first `INFO_KIEROWCA_ALLOWED_HOSTS` name), which redirects to
+  `mobywatel://app/institutions?qrCode=<token>` (the official page's own mobile link) while the
+  code is younger than `QR_LIFETIME_SECONDS`, with `Cache-Control: no-store`. **The code itself
+  never goes into a push** (maintainer decision 2026-12-15): an ntfy topic is readable and
+  writable by anyone who knows its name, so a forged push carrying an attacker's code would train
+  the user to log the attacker's browser in as themselves. A push with a `mobywatel://` link is
+  therefore never a real one. `qr_push.enabled()` limits all of this to `SERVICE_MODE` with a
+  dashboard URL; on the desktop the QR is on the user's own screen and nothing changes.
+  `QrLoginPusher.tick()` runs from `wait_for_cookies()`'s `on_tick`, clicks "Odśwież kod QR" after
+  the 5-minute expiry and sends a quiet reminder per fresh code, up to `MAX_PUSHED_CODES`. Gated by
+  `phone_alerts_relogin`, not by `--no-phone-push` (it is the login itself, not an alert).
 - `src/info_kierowca_notifier/telegram_transport.py` — optional Telegram copy of every push
-  (2026-12-10, by user request: the user's VPS stalls the TLS handshake to ntfy.sh while
-  HTTPS to api.telegram.org works). `ntfy_transport.push_ntfy()` sends Telegram first when
+  (#132: the contributor's VPS stalls the TLS handshake to ntfy.sh while HTTPS to
+  api.telegram.org works). `ntfy_transport.push_ntfy()` sends Telegram first when
   `INFO_KIEROWCA_TELEGRAM_BOT_TOKEN`/`_CHAT_ID` are set (environment only, so the token is never
   in `config.json` or Settings) and counts the push delivered if either channel took it, so
-  callers that retry failed pushes don't repeat one that arrived. Telegram buttons reject
-  `mobywatel://`, so the login code travels as `copy_text` (tap-to-copy `<code>`), which
-  mObywatel → Kod QR accepts pasted. The token is in every request URL: outcomes and logs never
-  carry exception text from this module. The code is under a `<tg-spoiler>` as a backup; the
-  primary path is an "Open mObywatel" button to the dashboard's `GET /mobywatel`
-  (`qr_push.mobywatel_page_url()`: `INFO_KIEROWCA_DASHBOARD_URL`, else https on the first
-  `INFO_KIEROWCA_ALLOWED_HOSTS` name). The relogin helper writes the code on screen to
-  `paths.MOBYWATEL_CODE_FILE` (0600) and deletes it when the login ends; the page redirects to
-  the deep link while the code is younger than `QR_LIFETIME_SECONDS`, `Cache-Control: no-store`.
+  callers that retry failed pushes don't repeat one that arrived. Telegram buttons take only
+  https links, which is why the login push uses `telegram_button` for the `/mobywatel` page. The
+  token is in every request URL: outcomes and logs never carry exception text from this module.
 - `src/info_kierowca_notifier/browser/cdp.py` — shared Chrome DevTools Protocol helpers used by `tools/pull_session_cookies.py`,
   `src/info_kierowca_notifier/auth/session.py`, and `src/info_kierowca_notifier/booking/reschedule.py` (cookie reads *and* writes via
   `Storage.getCookies`/`setCookies`, JS eval in the page, navigation, and registering a script to
@@ -474,16 +481,20 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   step 4's "Zapisz i przejdź dalej" once via `click_confirm_once()`, which makes the portal itself
   POST `Reservations/create` — **a new reservation; the existing booking is not cancelled**, and
   the browser is left open for any confirmation/payment. When the create API answers 2xx or step 5
-  appears, the helper treats the reservation as created (2026-12-10, by user request): it writes the
-  slot's date to `current_slot_date` (the reservation path never did, so after the 15-minute gate a
-  later-but-still-earlier-than-the-old-date slot could be booked again), pushes "RESERVED - pay by
-  HH:MM" with a Click link to `/cases`, then sleeps in the detached helper and pushes one reminder
-  `PAYMENT_REMINDER_MINUTES` before the deadline. The deadline comes from the create response
-  (`deadline_from_payload()`: a near-future timestamp under a pay/expiry-like key), else from step-5
-  text (`payment_text_js()`), else `PAYMENT_WINDOW_MINUTES` (30, as reported by the user — **not
-  confirmed live**) from the click. `RESERVATION_DIAG create_response_keys=` logs the response's key
-  names, never values, so the first live run shows where the portal really puts the deadline.
-  Steps 2, 3 and 4 share that button label,
+  appears (maintainer sign-off 2026-12-15, #130), the helper first re-reads
+  `GET Reservations/{id}` for about 45s (`confirm_reservation_state()`): the portal was seen live
+  cancelling a just-created reservation seconds later ("Brak miejsc na wybranym egzaminie"). If it
+  is cancelled, it pushes that and leaves `current_slot_date` alone. Otherwise it writes the slot's
+  date to `current_slot_date` (so after the 15-minute gate only a strictly earlier slot can be
+  booked on top), pushes "RESERVED - pay by HH:MM" with a Click link to `/cases`, then sleeps in
+  the detached helper and pushes one reminder `PAYMENT_REMINDER_MINUTES` before the deadline,
+  re-checking the status first and restoring the previous date on a late cancellation. The deadline
+  comes from the create response (`deadline_from_payload()`: a near-future timestamp under a
+  pay/expiry-like key), else from step-5 text (`payment_text_js()`), else `PAYMENT_WINDOW_MINUTES`
+  (30, as reported by the contributor — **not confirmed live**) from the click.
+  `RESERVATION_DIAG create_response_keys=` logs the response's key names, never values, so the
+  first live run shows where the portal really puts the deadline. Steps 2, 3 and 4 share that
+  button label,
   so every click before the final one goes through `_poll_until_truthy(..., strict=True)`: a CDP
   exception means "outcome unknown" and the flow stops instead of retrying, because a retried
   step-3 click could land on step 4. Developed and live-tested by a contributor (dragon791,

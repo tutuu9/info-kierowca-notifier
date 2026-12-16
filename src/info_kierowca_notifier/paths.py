@@ -15,10 +15,10 @@ can sit at the bottom of the import graph and be safely imported everywhere.
 import os
 from pathlib import Path
 
-__version__ = "2.6.1"
+__version__ = "2.7.0"
 
-# Set by the Docker image (see docs/DOCKER.md): no desktop browser to open, and
-# no automatic reservation browser launches.
+# Set by the Docker image (see docs/DOCKER.md): no desktop browser to open;
+# the reservation browser runs on the container's virtual screen instead.
 SERVICE_MODE = os.environ.get("INFO_KIEROWCA_SERVICE") == "1"
 
 CONFIG_DIR = Path.home() / ".config" / "info-kierowca-notifier"
@@ -61,6 +61,12 @@ RESCHEDULE_DIAGNOSTICS_DIR = STATE_DIR / "reschedule-diagnostics"
 # DEVNULL, leaving no record of what an auto-triggered relogin actually did.
 AUTO_REFRESH_LOG_FILE = STATE_DIR / "auto-refresh.log"
 
+# The latest Profil Zaufany SMS code forwarded by the phone (auth.sms_webhook),
+# read by the relogin helper in place of Google Messages Web.
+PZ_SMS_CODE_FILE = STATE_DIR / "pz-sms-code.json"
+# When the phone last forwarded a Profil Zaufany SMS (a time only, no code):
+# the dashboard and Settings show it so a broken forwarding shows up early.
+PZ_SMS_LAST_FILE = STATE_DIR / "pz-sms-last.json"
 # The mObywatel login code currently on screen in the relogin browser, so the
 # dashboard's /mobywatel page can hand it to the phone's mObywatel app (auth.qr_push).
 MOBYWATEL_CODE_FILE = STATE_DIR / "mobywatel-code.json"
@@ -124,4 +130,6 @@ def empty_status():
         "next_check_at": None,
         "session_expires_estimate": None,
         "relogin_manual_required": False,
+        "auth": None,
+        "alarm_enabled": False,
     }

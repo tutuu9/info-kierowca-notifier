@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from typing import Optional
 
-from info_kierowca_notifier import telegram_transport, tls_transport
+from info_kierowca_notifier import alarm_transport, telegram_transport, tls_transport
 
 
 NTFY_URL = "https://ntfy.sh"
@@ -70,41 +70,42 @@ def header_value(text):
 
 def push_ntfy(
     topic, title, message, priority="default", tags=None, *,
-    click=None, actions=None, attachment=None, filename=None, timeout=DEFAULT_TIMEOUT,
-    copy_text=None, telegram_button=None,
+    click=None, actions=None, alarm=False, timeout=DEFAULT_TIMEOUT, telegram_button=None,
 ):
-    """Send one notification to Telegram (when configured) and to ntfy.
+    """Send one notification to Telegram and Pushover (when configured) and to ntfy.
 
     Telegram goes first and needs no topic; see :mod:`telegram_transport`
-    for why it exists. The result counts as delivered when either channel
-    accepted it, so a caller that retries failed pushes does not repeat one
-    that already reached the phone. ``copy_text`` is shown in Telegram as
-    hidden tap-to-reveal text (the mObywatel login code) and
-    ``telegram_button`` is a ``(label, https_url)`` button; ntfy ignores both.
+    for why it exists. ``alarm=True`` also rings the Pushover wake-up alarm
+    when it is configured (see :mod:`alarm_transport`); only the
+    "reservation created, pay now" push sets it. The result counts as
+    delivered when any channel accepted it, so a caller that retries failed
+    pushes does not repeat one that already reached the phone.
+    ``telegram_button`` is a ``(label, https_url)`` button; ntfy ignores it.
     """
-    telegram_detail = None
-    telegram_ok = False
+    extra = []  # (ok, log-safe detail) from the optional channels
     if telegram_transport.configured():
-        telegram_ok, telegram_detail = telegram_transport.send(
-            title, message, priority=priority, click=click, attachment=attachment,
-            copy_text=copy_text, button=telegram_button, timeout=timeout,
-        )
-    if not topic and telegram_detail is not None:
-        return NotificationOutcome(SUCCESS if telegram_ok else NETWORK_ERROR, telegram_detail)
+        extra.append(telegram_transport.send(
+            title, message, priority=priority, click=click,
+            button=telegram_button, timeout=timeout,
+        ))
+    if alarm and alarm_transport.configured():
+        extra.append(alarm_transport.send(title, message, click=click, timeout=timeout))
+    extra_ok = any(ok for ok, _ in extra)
+    extra_detail = " ".join(detail for _, detail in extra)
+    if not topic and extra:
+        return NotificationOutcome(SUCCESS if extra_ok else NETWORK_ERROR, extra_detail)
     outcome = _push_ntfy_only(
-        topic, title, message, priority, tags, click=click, actions=actions,
-        attachment=attachment, filename=filename, timeout=timeout,
+        topic, title, message, priority, tags, click=click, actions=actions, timeout=timeout,
     )
-    if telegram_detail is None:
+    if not extra:
         return outcome
-    detail = f"{telegram_detail} ntfy: {outcome.detail}"
-    kind = SUCCESS if (telegram_ok or outcome.ok) else outcome.kind
-    return NotificationOutcome(kind, detail, outcome.http_status)
+    kind = SUCCESS if (extra_ok or outcome.ok) else outcome.kind
+    return NotificationOutcome(kind, f"{extra_detail} ntfy: {outcome.detail}", outcome.http_status)
 
 
 def _push_ntfy_only(
     topic, title, message, priority="default", tags=None, *,
-    click=None, actions=None, attachment=None, filename=None, timeout=DEFAULT_TIMEOUT,
+    click=None, actions=None, timeout=DEFAULT_TIMEOUT,
 ):
     """Send one notification and return its verified delivery outcome.
 
@@ -112,12 +113,9 @@ def _push_ntfy_only(
     closed through :mod:`tls_transport`; this function never retries with a
     permissive context.
 
-    ``click`` is the URL a tap on the notification opens (ntfy accepts app
-    schemes such as ``mobywatel://`` too). ``actions`` is a list of ntfy
-    action dicts, sent in ntfy's JSON header form so URLs containing commas
-    or semicolons need no escaping. ``attachment`` (bytes) is uploaded as the
-    request body with ``filename``; the text then travels in the ``Message``
-    header, which is how ntfy pairs a file with a message.
+    ``click`` is the URL a tap on the notification opens. ``actions`` is a
+    list of ntfy action dicts, sent in ntfy's JSON header form so URLs
+    containing commas or semicolons need no escaping.
     """
     if not topic:
         return NotificationOutcome(NOT_CONFIGURED, "No notification topic is configured.")
@@ -129,14 +127,8 @@ def _push_ntfy_only(
         headers["Click"] = click
     if actions:
         headers["Actions"] = header_value(json.dumps(actions, separators=(",", ":")))
-    if attachment is not None:
-        headers["Filename"] = filename or "attachment"
-        headers["Message"] = header_value(message.replace("\n", "\\n"))
-        data, method = attachment, "PUT"
-    else:
-        data, method = message.encode("utf-8"), "POST"
     request = urllib.request.Request(
-        f"{NTFY_URL}/{topic}", data=data, headers=headers, method=method
+        f"{NTFY_URL}/{topic}", data=message.encode("utf-8"), headers=headers, method="POST"
     )
     try:
         with tls_transport.urlopen(request, timeout=timeout) as response:
