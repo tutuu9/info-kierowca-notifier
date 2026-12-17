@@ -70,8 +70,12 @@ def _button(click, button=None):
 
 
 def send(title, message, *, priority="default", click=None, button=None,
-         timeout=DEFAULT_TIMEOUT, environ=None):
-    """Send one Telegram message. Returns (ok, detail); detail is log-safe."""
+         keyboard=None, timeout=DEFAULT_TIMEOUT, environ=None):
+    """Send one Telegram message. Returns (ok, detail); detail is log-safe.
+
+    keyboard, when given, is a reply_markup (telegram_control's buttons) and
+    takes the place of any click/button link.
+    """
     creds = credentials(environ)
     if creds is None:
         return False, "Telegram is not configured."
@@ -79,7 +83,7 @@ def send(title, message, *, priority="default", click=None, button=None,
     fields = {"chat_id": chat_id, "parse_mode": "HTML"}
     if priority in ("min", "low"):
         fields["disable_notification"] = True
-    markup = _button(click, button)
+    markup = keyboard or _button(click, button)
     if markup:
         fields["reply_markup"] = markup
     fields["text"] = format_text(title, message)

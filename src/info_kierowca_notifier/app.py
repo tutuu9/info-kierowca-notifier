@@ -41,6 +41,7 @@ from info_kierowca_notifier.auth import qr_push
 from info_kierowca_notifier.booking import launch as booking_launch
 from info_kierowca_notifier.booking import reservation as open_logged_in_browser
 from info_kierowca_notifier import tls_transport
+from info_kierowca_notifier import telegram_control, telegram_transport
 from info_kierowca_notifier.paths import (
     CATEGORIES_FILE, CONFIG_DIR, MOBYWATEL_CODE_FILE, SERVICE_MODE, STATE_DIR, WORD_CENTERS_FILE,
 )
@@ -241,6 +242,89 @@ def _login_kind(login_method):
     everywhere regardless of the configured method.
     """
     return "Profil Zaufany login" if login_method == "profil_zaufany" else "QR login"
+
+
+def apply_pause(paused, resume_choice=None):
+    """Apply pause/resume immediately and keep the dashboard in sync.
+
+    Shared by the dashboard's /pause and /resume and the Telegram buttons
+    (telegram_control). Returns what /pause and /resume answer with.
+
+    If a server rate-limit expired while checking was deliberately paused,
+    the first Resume request asks the UI to choose between one immediate
+    check and a normal fresh polling interval.  We stay paused until that
+    choice arrives, so merely opening the prompt cannot consume a request.
+    """
+    if not paused:
+        # Covers both a running process and restart-after-expiry: make the
+        # wall-clock expiry visible before deciding whether Resume needs a
+        # choice.  clear_expired_rate_limit_status() records the pending
+        # choice when the persisted pause flag is still active.
+        AppHandler.dash_status["paused"] = notifier.is_paused()
+        notifier.clear_expired_rate_limit_status(AppHandler.dash_status)
+        pending = bool(AppHandler.dash_status.get("expired_rate_limit_pending_choice"))
+        if pending and resume_choice not in ("check_now", "wait"):
+            notifier.save_status(AppHandler.dash_status)
+            return {
+                "ok": True,
+                "paused": True,
+                "action": "expired_rate_limit_choice",
+                "expired_at": AppHandler.dash_status.get("expired_rate_limit_at"),
+            }
+
+    notifier.set_paused(paused)
+    AppHandler.dash_status["paused"] = paused
+
+    if not paused:
+        if resume_choice == "check_now":
+            AppHandler.dash_status["force_check_now"] = True
+        AppHandler.dash_status.pop("expired_rate_limit_pending_choice", None)
+        AppHandler.dash_status.pop("expired_rate_limit_at", None)
+        notifier.clear_expired_rate_limit_status(AppHandler.dash_status)
+
+    # Publish the complete state *before* waking the poll thread.  FINAL7
+    # woke first and only then wrote force_check_now / saved status, which
+    # left a real race where the poller could observe a half-applied Resume
+    # and go back to sleep until an obsolete deadline.
+    notifier.save_status(AppHandler.dash_status)
+    AppHandler.wake_event.set()
+    return {"ok": True, "paused": paused, "action": resume_choice or "updated"}
+
+
+def telegram_status_text(dash_status, headline=None):
+    """The short status a Telegram button press is answered with."""
+    lines = [headline] if headline else []
+    paused = notifier.is_paused()
+    lines.append("Searching: paused" if paused else "Searching: on")
+    message = (dash_status.get("message") or "").strip()
+    if message:
+        if len(message) > 300:
+            message = message[:297] + "..."
+        lines.append("Last check: " + message)
+    next_check = dash_status.get("next_check_at")
+    if not paused and isinstance(next_check, str):
+        try:
+            lines.append("Next check: " + datetime.fromisoformat(next_check).strftime("%H:%M"))
+        except ValueError:
+            pass
+    return "\n".join(lines)
+
+
+def telegram_command(command):
+    """Do what a Telegram button asked and answer with the status."""
+    headline = None
+    if command == telegram_control.PAUSE:
+        apply_pause(True)
+        headline = "Paused. No searches until you press Resume."
+    elif command == telegram_control.RESUME:
+        # The person asked for searching, so a rate-limit choice left
+        # pending while paused is answered with one check now.
+        apply_pause(False, resume_choice="check_now")
+        headline = "Searching again. Checking now."
+    telegram_transport.send(
+        "info-kierowca", telegram_status_text(AppHandler.dash_status, headline),
+        priority="low", keyboard=telegram_control.keyboard(),
+    )
 
 
 def check_session_valid():
@@ -844,48 +928,7 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
         self._send_json(200, {"ok": True})
 
     def _set_paused(self, paused, resume_choice=None):
-        """Apply pause/resume immediately and keep the dashboard in sync.
-
-        If a server rate-limit expired while checking was deliberately paused,
-        the first Resume request asks the UI to choose between one immediate
-        check and a normal fresh polling interval.  We stay paused until that
-        choice arrives, so merely opening the prompt cannot consume a request.
-        """
-        if not paused:
-            # Covers both a running process and restart-after-expiry: make the
-            # wall-clock expiry visible before deciding whether Resume needs a
-            # choice.  clear_expired_rate_limit_status() records the pending
-            # choice when the persisted pause flag is still active.
-            AppHandler.dash_status["paused"] = notifier.is_paused()
-            notifier.clear_expired_rate_limit_status(AppHandler.dash_status)
-            pending = bool(AppHandler.dash_status.get("expired_rate_limit_pending_choice"))
-            if pending and resume_choice not in ("check_now", "wait"):
-                notifier.save_status(AppHandler.dash_status)
-                self._send_json(200, {
-                    "ok": True,
-                    "paused": True,
-                    "action": "expired_rate_limit_choice",
-                    "expired_at": AppHandler.dash_status.get("expired_rate_limit_at"),
-                })
-                return
-
-        notifier.set_paused(paused)
-        AppHandler.dash_status["paused"] = paused
-
-        if not paused:
-            if resume_choice == "check_now":
-                AppHandler.dash_status["force_check_now"] = True
-            AppHandler.dash_status.pop("expired_rate_limit_pending_choice", None)
-            AppHandler.dash_status.pop("expired_rate_limit_at", None)
-            notifier.clear_expired_rate_limit_status(AppHandler.dash_status)
-
-        # Publish the complete state *before* waking the poll thread.  FINAL7
-        # woke first and only then wrote force_check_now / saved status, which
-        # left a real race where the poller could observe a half-applied Resume
-        # and go back to sleep until an obsolete deadline.
-        notifier.save_status(AppHandler.dash_status)
-        AppHandler.wake_event.set()
-        self._send_json(200, {"ok": True, "paused": paused, "action": resume_choice or "updated"})
+        self._send_json(200, apply_pause(paused, resume_choice))
 
     def _handle_manual_login(self):
         """Backing handler for the 'Open browser' button: probes the session
@@ -1315,6 +1358,13 @@ def main():
         daemon=True,
     )
     poll_thread.start()
+
+    if telegram_transport.configured():
+        threading.Thread(
+            target=telegram_control.run,
+            args=(stop_event, telegram_command, logger),
+            daemon=True,
+        ).start()
 
     if SERVICE_MODE:
         # The container stops with SIGTERM. Leave serve_forever() through the
