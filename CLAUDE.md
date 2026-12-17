@@ -433,6 +433,13 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   callers that retry failed pushes don't repeat one that arrived. Telegram buttons take only
   https links, which is why the login push uses `telegram_button` for the `/mobywatel` page. The
   token is in every request URL: outcomes and logs never carry exception text from this module.
+- `src/info_kierowca_notifier/telegram_control.py` — Pause/Resume/Status buttons in that same
+  Telegram chat (2026-12-17, by user request: share the account with another booking service by
+  day, search at night). `app.py` starts `run()` next to the poll thread when Telegram is
+  configured; it long-polls `getUpdates` and acts only on messages from the configured chat id
+  that are under `MAX_COMMAND_AGE_SECONDS` old. Buttons go through `app.apply_pause()`, the same
+  code as the dashboard's `/pause`/`/resume`; Resume passes `check_now`. A 409 means another
+  consumer (webhook or second poller) owns the bot's updates.
 - `src/info_kierowca_notifier/browser/cdp.py` — shared Chrome DevTools Protocol helpers used by `tools/pull_session_cookies.py`,
   `src/info_kierowca_notifier/auth/session.py`, and `src/info_kierowca_notifier/booking/reschedule.py` (cookie reads *and* writes via
   `Storage.getCookies`/`setCookies`, JS eval in the page, navigation, and registering a script to

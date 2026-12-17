@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Telegram: **Pause**, **Resume** and **Status** buttons in the chat the pushes go to, so searching can be switched off and on from the phone. Only messages from `INFO_KIEROWCA_TELEGRAM_CHAT_ID` count, and presses older than 10 minutes are ignored. Send `/start` to the bot once to show the buttons.
+
 ### Fixed
 - Profil Zaufany: a login that had already reached info-kierowca.pl could be reported as `unexpected_auth_page` when the redirect moved on during the page check. The page is now checked again on the next poll.
 - The failed-login push says when the app will retry by itself, instead of always asking you to open the app.
