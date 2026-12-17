@@ -571,6 +571,27 @@ def push_qr_exhausted():
     )
 
 
+def automatic_failure_note(automatic, backoff, login_method):
+    """What a failed-login push should say happens next.
+
+    An automatic Profil Zaufany failure below the cap is retried by the next
+    poll on its own; saying "open the app to retry" there made people log in
+    by hand for a hiccup the app would have recovered from. At the cap,
+    _maybe_notify_relogin_paused() sends its own message.
+    """
+    if not automatic:
+        return " Open the app to try again."
+    if login_method != "profil_zaufany":
+        return ""
+    failures = backoff.consecutive_failures()
+    if failures >= MAX_CONSECUTIVE_AUTOMATIC_FAILURES:
+        return ""
+    return (
+        " The app tries again by itself at the next check "
+        f"(failure {failures} of {MAX_CONSECUTIVE_AUTOMATIC_FAILURES} before it pauses)."
+    )
+
+
 def _maybe_notify_relogin_paused(backoff, login_method):
     """Tell the user, once, the moment automatic Profil Zaufany relogin has
     just been paused for good by auth.launch.trigger_auto_refresh()'s
@@ -969,8 +990,8 @@ def main():
             ),
         }
         body = "Automatic Profil Zaufany login failed: " + messages.get(
-            reason, "open the app to retry or review the authentication log."
-        )
+            reason, f"it stopped at an unexpected step ({reason})."
+        ) + automatic_failure_note(args.automatic, backoff, login_method)
         notify_desktop("info-kierowca: automatic login failed", body, "critical")
         push_ntfy("info-kierowca: automatic login failed", body, priority="default")
         sys.exit(1)

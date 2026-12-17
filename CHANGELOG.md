@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Profil Zaufany: a login that had already reached info-kierowca.pl could be reported as `unexpected_auth_page` when the redirect moved on during the page check. The page is now checked again on the next poll.
+- The failed-login push says when the app will retry by itself, instead of always asking you to open the app.
+
 ### Changed
 - Docker: automatic booking starts from a browser that already waits on the reservation form with the centre and PKK profile filled in, instead of opening a new browser when a slot is found. The form never asks the site for dates while it waits, so it uses no searches. `"booking_standby": false` in `config.json` turns it off; on the desktop it is off unless set to `true`.
 - The booking steps check the page more often, so each step follows the previous one sooner.

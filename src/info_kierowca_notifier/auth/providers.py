@@ -510,7 +510,15 @@ class CDPProfilZaufanyBrowser:
             raise AuthenticationFailure("unexpected_auth_page", PZState.WAIT_FOR_AUTH_REDIRECT)
         if not allowed_pz_origin(current.url):
             return None
-        return self._call(REDIRECT_STATUS_FUNCTION, require_pz_origin=True)
+        try:
+            return self._call(REDIRECT_STATUS_FUNCTION, require_pz_origin=True)
+        except AuthenticationFailure:
+            # _call() reads the URL again, and the redirect chain can move the
+            # page on in between: live on 2026-12-17 the browser had reached
+            # info-kierowca.pl/cases while this reported unexpected_auth_page.
+            # The next poll classifies wherever the page went, and still
+            # refuses a host outside allowed_auth_redirect().
+            return None
 
     def session_cookies(self):
         raw = cdp_client.fetch_cookies(self.host, self.port)

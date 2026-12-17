@@ -246,6 +246,35 @@ class OriginTests(unittest.TestCase):
         with patch("info_kierowca_notifier.auth.providers.cdp_client.get_page_target", return_value=target):
             self.assertRaises(AuthenticationFailure, browser.redirect_status)
 
+    def test_redirect_status_waits_when_the_page_leaves_pz_mid_check(self):
+        """Live 2026-12-17: the URL read in redirect_status() was still on
+        pz.gov.pl, _call()'s own re-read already saw info-kierowca.pl, and a
+        login that had succeeded was reported as unexpected_auth_page."""
+        from info_kierowca_notifier.browser import cdp as cdp_client
+        from unittest.mock import Mock, patch
+        on_pz = cdp_client.PageTarget("auth", "https://pz.gov.pl/ui/au/login", "", "ws")
+        arrived = cdp_client.PageTarget("auth", "https://info-kierowca.pl/cases", "", "ws")
+        browser = auth_providers.CDPProfilZaufanyBrowser("h", 1, on_pz, Mock(), on_pz.url)
+        with patch("info_kierowca_notifier.auth.providers.cdp_client.get_page_target",
+                   side_effect=[on_pz, arrived, arrived]), \
+             patch("info_kierowca_notifier.auth.providers.cdp_client.call_function_in_target") as call:
+            self.assertIsNone(browser.redirect_status())
+            self.assertEqual(browser.redirect_status(), "redirected")
+        call.assert_not_called()
+
+    def test_redirect_status_still_refuses_a_foreign_host_on_the_next_poll(self):
+        from info_kierowca_notifier.browser import cdp as cdp_client
+        from unittest.mock import Mock, patch
+        on_pz = cdp_client.PageTarget("auth", "https://pz.gov.pl/ui/au/login", "", "ws")
+        foreign = cdp_client.PageTarget("auth", "https://example.com/", "", "ws")
+        browser = auth_providers.CDPProfilZaufanyBrowser("h", 1, on_pz, Mock(), on_pz.url)
+        with patch("info_kierowca_notifier.auth.providers.cdp_client.get_page_target",
+                   side_effect=[on_pz, foreign, foreign]), \
+             patch("info_kierowca_notifier.auth.providers.cdp_client.call_function_in_target") as call:
+            self.assertIsNone(browser.redirect_status())
+            self.assertRaises(AuthenticationFailure, browser.redirect_status)
+        call.assert_not_called()
+
     def test_redirect_status_accepts_genuine_info_kierowca_subdomain(self):
         from info_kierowca_notifier.browser import cdp as cdp_client
         from unittest.mock import Mock, patch
@@ -295,3 +324,23 @@ class OriginTests(unittest.TestCase):
              patch("info_kierowca_notifier.auth.providers.cdp_client.call_function_in_target") as call:
             self.assertIsNone(browser.select_identity_provider())
             call.assert_not_called()
+
+
+class FailurePushNoteTests(unittest.TestCase):
+    def note(self, automatic, failures, login_method="profil_zaufany"):
+        from unittest.mock import Mock
+        from info_kierowca_notifier.auth import session
+        backoff = Mock()
+        backoff.consecutive_failures.return_value = failures
+        return session.automatic_failure_note(automatic, backoff, login_method)
+
+    def test_automatic_failure_below_the_cap_says_it_retries_by_itself(self):
+        note = self.note(True, 1)
+        self.assertIn("tries again by itself", note)
+        self.assertIn("failure 1 of 3", note)
+
+    def test_failure_at_the_cap_leaves_the_message_to_the_pause_notice(self):
+        self.assertEqual(self.note(True, 3), "")
+
+    def test_manual_failure_asks_to_try_again(self):
+        self.assertIn("try again", self.note(False, 0))
